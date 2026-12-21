@@ -13,9 +13,9 @@
 
 <br />
 
-<img src="assets/hero-parallax.gif" alt="Microduck 2.5D parallax showcase" width="420" />
+<img src="assets/hero-sit-demo.gif" alt="Illustrated Microduck sitting down on voice command: Hey duck, sit down!" width="540" />
 
-*Press **Y** on your Pro Controller → face LED turns **magenta**, head perks up with **`curious`**, duck chirps **`greet`** — start talking in English or German.*
+*Press **Y** on your Pro Controller → face LED turns **magenta**, head perks up with **`curious`**, duck chirps **`greet`** — say **"Hey duck, sit down!"** in English or German.*
 
 </div>
 
@@ -210,15 +210,17 @@ Now whenever you boot your duck and pair your Pro Controller:
 
 ## How the Repo Visuals & Animations Were Built
 
-Every animation in this repo (and the 60 fps LinkedIn reels in [`social/`](social/)) was produced with **zero AI video morphing** using **Gemini Nano Banana 3** (`gemini-nano-banana-3`) native 32-bit RGBA transparency workflows documented on [saschaheyer.com/log](https://saschaheyer.com/log):
+Every illustration and animation in this repo (and the LinkedIn reel in [`social/live-duck-linkedin.mp4`](social/live-duck-linkedin.mp4)) was generated with **Gemini Nano Banana 3** (`gemini-nano-banana-3`) using **true native 32-bit RGBA transparency** (`background: "transparent"` via the Interactions API — zero chroma-keying, zero `rembg`, zero AI video morphing), following the sprite-sheet workflow documented on [saschaheyer.com/log](https://saschaheyer.com/log):
 
-- **4-Layer 2.5D Parallax Reel** ([Log 08](https://saschaheyer.com/log/why-25d-parallax-reels-beat-ai-video)): One 2K cool-gray nerdy hardware lab shot decomposed into pixel-locked native-RGBA depth layers (`L1` pegboard & oscilloscope wall, `L2` Contact-Plane Coupled ESD cutting mat + Microduck so its feet never skate, `L3` 3D floating speech bubbles with live dialogue, `L4` foreground vernier calipers & braided USB-C cable) and rendered through a 3D pinhole camera at 60 fps.
-- **Native-RGBA 3×3 Mascot Sprite Sheet** ([Log 03](https://saschaheyer.com/log/growing-flowers-for-a-pricing-section)): Single 2K call with `background: "transparent"`, normalized to a 100 KB jitter-free WebP sprite sheet (`assets/microduck-talk-sheet.webp`) and 146 KB transparent README GIF (`assets/microduck-talk.gif`).
+- **Pollen-Style Illustrated 3×3 Sit-Down Sprite Sheet** ([Creating Website Assets with Nano Banana 3](https://saschaheyer.com/log/creating-website-assets-with-nano-banana-3) & [Log 09: Giving My Microduck a Gemini Live Voice](https://saschaheyer.com/log/giving-my-microduck-a-gemini-live-voice)): One 2K call with `background: "transparent"` produces 9 consistent comic-ink cel-shaded frames (Frames 1–3 standing & talking, Frames 4–6 crouching into a sit, Frames 7–9 seated & chirping) with `73%` true transparent pixels and antialiased alpha edges.
+- **Floor-Locked Normalization & Export:** Each cell is cropped, normalized to a common foot/seat baseline (`assets/microduck-sit-sheet.webp`, `176 KB` 8-bit RGBA WebP, plus individual cells in `assets/sprites/01.webp`–`09.webp`), exported as a `123 KB` transparent mascot GIF (`assets/microduck-talk.gif`), and composited onto a clean cool-gray ESD workbench for `assets/hero-sit-demo.gif` (`398 KB`) and the 1080×1080 LinkedIn MP4 (`social/live-duck-linkedin.mp4`, `370 KB`).
 
 <details>
-<summary>🔍 Inspect the 4 Nano Banana 3 Native-RGBA Depth Layers (Layer X-Ray)</summary>
+<summary>🔍 Inspect the Full 3×3 Native-RGBA Illustrated Sprite Sheet</summary>
 <br />
-<img src="assets/nb3-layers-xray.png" alt="Nano Banana 3 4-layer native RGBA decomposition X-Ray" width="100%" />
+<p align="center">
+  <img src="assets/microduck-sit-sheet.webp" alt="3x3 native RGBA illustrated Microduck sit-down sprite sheet generated with Nano Banana 3" width="540" />
+</p>
 </details>
 
 ---
