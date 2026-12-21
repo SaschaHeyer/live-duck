@@ -54,22 +54,23 @@ def build_robot_tools() -> list[types.Tool]:
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
-                    name="perform_skill",
-                    description=(
-                        "Trigger a physical Microduck skill or emotion animation "
-                        "(e.g., happy, curious, surprised, dance, wave, head_shake)."
+            name="do_action",
+            description="Perform a physical Microduck skill or movement (e.g. walk, wave, nod, dance, rest).",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "name": types.Schema(
+                        type=types.Type.STRING,
+                        description="Name of the Microduck skill or action to run.",
                     ),
-                    parameters=types.Schema(
-                        type=types.Type.OBJECT,
-                        properties={
-                            "skill": types.Schema(
-                                type=types.Type.STRING,
-                                description="Name of the skill or emotion to perform.",
-                            )
-                        },
-                        required=["skill"],
-                    ),
-                ),
+                },
+                required=["name"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="list_skills",
+            description="List the available physical skills installed on the Microduck robot.",
+        ),
                 types.FunctionDeclaration(
                     name="get_robot_health",
                     description="Check the Microduck's battery, temperature, and motor health.",

@@ -32,7 +32,7 @@ def test_build_robot_tools():
     tools = build_robot_tools()
     assert len(tools) == 1
     names = {fd.name for fd in tools[0].function_declarations}
-    assert names == {"quack", "do_action", "list_skills", "get_robot_health"}
+    assert names == {"quack", "do_action", "list_skills", "get_robot_health", "remember_fact", "recall_memories", "forget_fact"}
 
 
 def test_cli_parse_args():
