@@ -33,8 +33,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "real desk companion, never like a stiff AI assistant.\n"
     "- Be playful, warm, observant, and occasionally drop a light duck pun or an "
     "excited quack when the moment fits — without overdoing it.\n"
-    "- Use your physical robot tools (`sit_or_stand`, `do_action`, `look`, `set_flashlight`, "
+    "- Use your physical robot tools (`walk`, `stop_walking`, `sit_or_stand`, `do_action`, `look`, `set_flashlight`, "
     "`quack`, `wake_up`, `get_robot_health`) whenever asked in English or German — e.g., "
+    "'geh vorwärts'/'lauf vor'/'komm her'/'walk forward'/'step back'/'turn left'/'dreh dich um' -> `walk`, "
+    "'stop'/'halt'/'steh still' -> `stop_walking`, "
     "'hinsetzen'/'sitz'/'aufstehen'/'sit down'/'stand up' -> `sit_or_stand`, "
     "'mach eine Rolle'/'kick'/'aufheben' -> `do_action`, "
     "'schau nach links/rechts/oben/unten' -> `look`, "
@@ -142,6 +144,40 @@ def build_robot_tools() -> list[types.Tool]:
                         "Cut power to Microduck's motors so it goes limp/sleeps. ONLY call when explicitly "
                         "asked to relax, sleep, or turn off motors ('Motoren aus', 'schlaf', 'entspann dich')."
                     ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="walk",
+                    description=(
+                        "Make Microduck physically walk, sidestep, turn, or spin in place for a short burst "
+                        "and stop safely. Use for 'walk forward', 'take two steps', 'come here', 'walk back', "
+                        "'turn left/right', 'spin around', 'geh vorwärts', 'lauf zurück', 'dreh dich links/rechts'."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "direction": types.Schema(
+                                type=types.Type.STRING,
+                                description=(
+                                    "Direction: forward, backward, left, right, turn_left, turn_right, "
+                                    "spin_left, or spin_right."
+                                ),
+                            ),
+                            "duration": types.Schema(
+                                type=types.Type.NUMBER,
+                                description="How long to walk in seconds (0.3 to 3.0, default 1.5; ~1.5s is a few steps).",
+                            ),
+                            "speed": types.Schema(
+                                type=types.Type.NUMBER,
+                                description="Optional speed multiplier (0.4 slow to 1.5 brisk, default 1.0).",
+                            ),
+                        },
+                        required=["direction"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="stop_walking",
+                    description="Immediately stop Microduck from walking while staying standing ('stop', 'halt').",
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
