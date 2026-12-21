@@ -281,15 +281,23 @@ class AudioIO:
             )
             self._arecord_proc = proc
             assert proc.stdout is not None
+            # Discard the first ~0.25s (6 x 40ms chunks) to skip the PDM mic startup DC pop
+            warmup_chunks = 6
             while not self._stop_event.is_set():
                 data = proc.stdout.read(chunk_bytes)
                 if not data:
                     break
+                if warmup_chunks > 0:
+                    warmup_chunks -= 1
+                    continue
                 if self.half_duplex and self.is_speaking:
                     continue
-                # 5x digital gain for Microduck's quiet PDM face-mic (idle floor stays ~-48 dBFS)
-                samples = np.frombuffer(data, dtype=np.int16).astype(np.int32) * 5
-                boosted = np.clip(samples, -32768, 32767).astype(np.int16).tobytes()
+                # Microduck's PDM face-mic runs ~-69 dBFS idle and ~-47 dBFS at conversational
+                # distance; apply DC removal + 16x gain with smooth tanh soft-limiting.
+                x = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+                x = x - float(np.mean(x))
+                y = np.tanh(16.0 * x)
+                boosted = np.clip(y * 32767.0, -32768, 32767).astype(np.int16).tobytes()
                 if self._loop is not None:
                     self._loop.call_soon_threadsafe(self._push_mic_nonblocking, boosted)
         except Exception:
