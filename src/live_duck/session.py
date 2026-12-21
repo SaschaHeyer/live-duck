@@ -12,7 +12,7 @@ from typing import Any
 from google import genai
 from google.genai import types
 
-from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO
+from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO, play_chime
 from live_duck.memory import DEFAULT_MEMORY_PATH, MemoryStore
 from live_duck.robot import MicroduckController
 from live_duck.speaker import DEFAULT_SPEAKERS_PATH, SpeakerStore, SpeakerStreamTracker
@@ -245,40 +245,51 @@ class LiveDuckSession:
                 )
 
     async def _receive_loop(self, session) -> None:
-        async for response in session.receive():
-            server_content = getattr(response, "server_content", None)
-            if server_content is not None:
-                if getattr(server_content, "interrupted", False):
-                    log.debug("Model output interrupted by user barge-in")
-                    self.audio.clear_playback()
+        while True:
+            got_any = False
+            turn_audio_bytes = 0
+            async for response in session.receive():
+                got_any = True
+                server_content = getattr(response, "server_content", None)
+                if server_content is not None:
+                    if getattr(server_content, "interrupted", False):
+                        log.debug("Model output interrupted by user barge-in")
+                        self.audio.clear_playback()
 
-                model_turn = getattr(server_content, "model_turn", None)
-                if model_turn and getattr(model_turn, "parts", None):
-                    for part in model_turn.parts:
-                        inline_data = getattr(part, "inline_data", None)
-                        if inline_data and inline_data.data:
-                            self.audio.enqueue_playback(inline_data.data)
-                        elif getattr(part, "text", None):
-                            log.info("Duck (text): %s", part.text)
+                    model_turn = getattr(server_content, "model_turn", None)
+                    if model_turn and getattr(model_turn, "parts", None):
+                        for part in model_turn.parts:
+                            inline_data = getattr(part, "inline_data", None)
+                            if inline_data and inline_data.data:
+                                if turn_audio_bytes == 0:
+                                    log.info("Duck speaking...")
+                                turn_audio_bytes += len(inline_data.data)
+                                self.audio.enqueue_playback(inline_data.data)
+                            elif getattr(part, "text", None):
+                                log.info("Duck (text): %s", part.text)
 
-            tool_call = getattr(response, "tool_call", None)
-            if tool_call and getattr(tool_call, "function_calls", None):
-                fn_responses: list[types.FunctionResponse] = []
-                for fc in tool_call.function_calls:
-                    log.info("Tool call: %s(%s)", fc.name, fc.args)
-                    result = await self._dispatch_tool(fc.name, fc.args)
-                    fn_responses.append(
-                        types.FunctionResponse(
-                            id=fc.id,
-                            name=fc.name,
-                            response=result,
+                tool_call = getattr(response, "tool_call", None)
+                if tool_call and getattr(tool_call, "function_calls", None):
+                    fn_responses: list[types.FunctionResponse] = []
+                    for fc in tool_call.function_calls:
+                        log.info("Tool call: %s(%s)", fc.name, fc.args)
+                        result = await self._dispatch_tool(fc.name, fc.args)
+                        fn_responses.append(
+                            types.FunctionResponse(
+                                id=fc.id,
+                                name=fc.name,
+                                response=result,
+                            )
                         )
-                    )
-                await session.send_tool_response(function_responses=fn_responses)
+                    await session.send_tool_response(function_responses=fn_responses)
+            if turn_audio_bytes:
+                log.info("Duck finished turn (%.2fs audio)", turn_audio_bytes / 48000.0)
+            if not got_any:
+                log.info("Gemini Live session closed by server.")
+                break
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
-        self.audio.start(loop)
         mode = "dry-run (no robotctl)" if self.robot.dry_run else "live robotctl"
         log.info(
             "Connecting to Gemini Live model=%s voice=%s robot=%s speakers=%s",
@@ -293,6 +304,8 @@ class LiveDuckSession:
                 config=self._build_live_config(),
             ) as session:
                 log.info("Connected! Speak to Microduck (Ctrl+C to quit).")
+                play_chime([523.25, 783.99], output_device=self.config.output_device)
+                self.audio.start(loop)
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
                 done, pending = await asyncio.wait(

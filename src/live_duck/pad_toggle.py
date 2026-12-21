@@ -12,7 +12,6 @@ import json
 import logging
 import os
 import select
-import shutil
 import signal
 import socket
 import subprocess
@@ -21,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
+from live_duck.audio import play_chime, synthesize_chime
 
 log = logging.getLogger(__name__)
 
@@ -29,52 +28,6 @@ DEFAULT_PAD_SOCKET = "/run/padd/pad.sock"
 EV_KEY = 1
 BTN_TOGGLE_CODE = 0x132  # 306: BTN_C (physical Y on Switch Pro Controller clone, unbound in padd)
 BTN_WEST_CODE = BTN_TOGGLE_CODE
-CHIME_SAMPLE_RATE = 24_000
-
-
-def synthesize_chime(notes_hz: list[float], note_sec: float = 0.09, volume: float = 0.28) -> bytes:
-    """Synthesize a clean multi-note sine chime as 24 kHz 16-bit mono PCM."""
-    parts: list[np.ndarray] = []
-    n_samples = int(CHIME_SAMPLE_RATE * note_sec)
-    fade = min(int(CHIME_SAMPLE_RATE * 0.012), n_samples // 4)
-    env = np.ones(n_samples, dtype=np.float32)
-    if fade > 0:
-        env[:fade] = np.linspace(0.0, 1.0, fade, dtype=np.float32)
-        env[-fade:] = np.linspace(1.0, 0.0, fade, dtype=np.float32)
-
-    t = np.arange(n_samples, dtype=np.float32) / CHIME_SAMPLE_RATE
-    gap = np.zeros(int(CHIME_SAMPLE_RATE * 0.02), dtype=np.float32)
-
-    for idx, freq in enumerate(notes_hz):
-        tone = np.sin(2.0 * np.pi * freq * t) * env * volume
-        parts.append(tone)
-        if idx < len(notes_hz) - 1:
-            parts.append(gap)
-
-    wave = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
-    pcm = np.clip(wave * 32767.0, -32768, 32767).astype(np.int16)
-    return pcm.tobytes()
-
-
-def play_chime(notes_hz: list[float], output_device: int | str | None = None) -> None:
-    """Play a brief feedback chime via ALSA `aplay` (no-op if unavailable)."""
-    if not shutil.which("aplay"):
-        return
-    pcm = synthesize_chime(notes_hz)
-    cmd = [
-        "aplay",
-        "-q",
-        "-t", "raw",
-        "-f", "S16_LE",
-        "-r", str(CHIME_SAMPLE_RATE),
-        "-c", "1",
-    ]
-    if output_device is not None:
-        cmd.extend(["-D", str(output_device)])
-    try:
-        subprocess.run(cmd, input=pcm, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0, check=False)
-    except Exception:
-        log.debug("Chime playback failed", exc_info=True)
 
 
 def extract_key_presses(message: dict[str, Any]) -> list[tuple[int, str]]:
@@ -136,7 +89,8 @@ class LiveDuckPadToggle:
         if self.is_running:
             return
         log.info("Starting Live Voice Mode...")
-        play_chime([523.25, 783.99], output_device=self.output_device)  # C5 -> G5 (ON)
+        # Quick single ack blip; session.py plays the rising two-tone chime once Gemini is connected
+        play_chime([440.0], note_sec=0.06, output_device=self.output_device)
         cmd = [sys.executable, "-m", "live_duck.cli", *self.live_duck_args]
         self._proc = subprocess.Popen(cmd, env=os.environ.copy())
         log.info("Live Voice Mode ON (pid=%d)", self._proc.pid)

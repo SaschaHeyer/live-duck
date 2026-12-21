@@ -16,6 +16,8 @@ import threading
 import time
 from typing import Any
 
+import numpy as np
+
 log = logging.getLogger(__name__)
 
 try:
@@ -32,6 +34,62 @@ INPUT_BLOCKSIZE = int(INPUT_SAMPLE_RATE * CHUNK_MS / 1000)
 
 def _has_alsa_cli() -> bool:
     return bool(shutil.which("arecord") and shutil.which("aplay"))
+
+
+def synthesize_chime(notes_hz: list[float], note_sec: float = 0.09, volume: float = 0.35) -> bytes:
+    """Synthesize a clean multi-note sine chime as 24 kHz 16-bit mono PCM."""
+    parts: list[np.ndarray] = []
+    n_samples = int(OUTPUT_SAMPLE_RATE * note_sec)
+    fade = min(int(OUTPUT_SAMPLE_RATE * 0.012), n_samples // 4)
+    env = np.ones(n_samples, dtype=np.float32)
+    if fade > 0:
+        env[:fade] = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        env[-fade:] = np.linspace(1.0, 0.0, fade, dtype=np.float32)
+
+    t = np.arange(n_samples, dtype=np.float32) / OUTPUT_SAMPLE_RATE
+    gap = np.zeros(int(OUTPUT_SAMPLE_RATE * 0.02), dtype=np.float32)
+
+    for idx, freq in enumerate(notes_hz):
+        tone = np.sin(2.0 * np.pi * freq * t) * env * volume
+        parts.append(tone)
+        if idx < len(notes_hz) - 1:
+            parts.append(gap)
+
+    wave = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+    pcm = np.clip(wave * 32767.0, -32768, 32767).astype(np.int16)
+    return pcm.tobytes()
+
+
+def play_chime(
+    notes_hz: list[float],
+    note_sec: float = 0.09,
+    output_device: int | str | None = None,
+) -> None:
+    """Play a brief feedback chime via ALSA `aplay` (no-op if unavailable)."""
+    if not shutil.which("aplay"):
+        return
+    pcm = synthesize_chime(notes_hz, note_sec=note_sec)
+    cmd = [
+        "aplay",
+        "-q",
+        "-t", "raw",
+        "-f", "S16_LE",
+        "-r", str(OUTPUT_SAMPLE_RATE),
+        "-c", "1",
+    ]
+    if output_device is not None:
+        cmd.extend(["-D", str(output_device)])
+    try:
+        subprocess.run(
+            cmd,
+            input=pcm,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+            check=False,
+        )
+    except Exception:
+        log.debug("Chime playback failed", exc_info=True)
 
 
 def list_audio_devices() -> str:
@@ -245,24 +303,39 @@ class AudioIO:
                 if chunk is None:
                     break
 
-                if proc is None or proc.poll() is not None:
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdin=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                    )
-                    with self._aplay_lock:
-                        self._aplay_proc = proc
+                # Write chunk with retry in case `robotctl quack` briefly holds ALSA speaker
+                for attempt in range(8):
+                    if proc is None or proc.poll() is not None:
+                        if proc is not None:
+                            err = b""
+                            try:
+                                if proc.stderr is not None:
+                                    err = proc.stderr.read() or b""
+                            except Exception:
+                                pass
+                            if err:
+                                log.debug("aplay exited: %s", err.decode(errors="replace").strip())
+                            self._close_aplay(proc)
+                        proc = subprocess.Popen(
+                            cmd,
+                            stdin=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                        )
+                        with self._aplay_lock:
+                            self._aplay_proc = proc
 
-                try:
-                    assert proc.stdin is not None
-                    proc.stdin.write(chunk)
-                    proc.stdin.flush()
-                except BrokenPipeError:
-                    with self._aplay_lock:
-                        self._aplay_proc = None
-                    self._close_aplay(proc)
-                    proc = None
+                    try:
+                        assert proc.stdin is not None
+                        proc.stdin.write(chunk)
+                        proc.stdin.flush()
+                        break
+                    except BrokenPipeError:
+                        with self._aplay_lock:
+                            self._aplay_proc = None
+                        self._close_aplay(proc)
+                        proc = None
+                        if attempt < 7 and not self._stop_event.is_set():
+                            time.sleep(0.12)
         except Exception:
             log.exception("ALSA playback loop failed")
         finally:
