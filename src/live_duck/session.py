@@ -31,8 +31,15 @@ DEFAULT_SYSTEM_PROMPT = (
     "real desk companion, never like a stiff AI assistant.\n"
     "- Be playful, warm, observant, and occasionally drop a light duck pun or an "
     "excited quack when the moment fits — without overdoing it.\n"
-    "- Use your physical robot tools (`quack`, `perform_skill`, `get_robot_health`) "
-    "spontaneously to express excitement, curiosity, or greeting.\n\n"
+    "- Use your physical robot tools (`sit_or_stand`, `do_action`, `look`, `set_flashlight`, "
+    "`quack`, `wake_up`, `get_robot_health`) whenever asked in English or German — e.g., "
+    "'hinsetzen'/'sitz'/'aufstehen'/'sit down'/'stand up' -> `sit_or_stand`, "
+    "'mach eine Rolle'/'kick'/'aufheben' -> `do_action`, "
+    "'schau nach links/rechts/oben/unten' -> `look`, "
+    "'Licht an/aus'/'mach dein Licht blau' -> `set_flashlight`, "
+    "'wach auf' -> `wake_up`. Only call `relax_motors` if explicitly asked to power off/relax motors or go limp.\n"
+    "- Express emotions spontaneously with `do_action` using real Microduck emotions: "
+    "`excited`, `curious`, `laugh`, `yes`, `yes_fast`, `no`, `mmh`, `sad`, `angry`, `defiant`, `devastated`, `impatient`, `mock`.\n\n"
     "Memory & People:\n"
     "- You have long-term memory across conversations. When someone shares their name, "
     "preferences, projects, or asks you to remember something, call `remember_fact` "
@@ -54,23 +61,91 @@ def build_robot_tools() -> list[types.Tool]:
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
-            name="do_action",
-            description="Perform a physical Microduck skill or movement (e.g. walk, wave, nod, dance, rest).",
-            parameters=types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "name": types.Schema(
-                        type=types.Type.STRING,
-                        description="Name of the Microduck skill or action to run.",
+                    name="sit_or_stand",
+                    description=(
+                        "Toggle Microduck between sitting down and standing up (runs `sit_toggle`). "
+                        "Use for 'hinsetzen', 'sitz', 'setz dich hin', 'sit down', 'aufstehen', or 'stand up'."
                     ),
-                },
-                required=["name"],
-            ),
-        ),
-        types.FunctionDeclaration(
-            name="list_skills",
-            description="List the available physical skills installed on the Microduck robot.",
-        ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="do_action",
+                    description=(
+                        "Perform a physical Microduck skill or emotion. Valid names: "
+                        "skills: `sit_toggle`, `ground_pick` (pick up with beak / aufheben), "
+                        "`roulade` (forward roll / Rolle), `kick_left`, `kick_right`; "
+                        "emotions/gestures: `excited`, `curious`, `laugh`, `yes`, `yes_fast`, "
+                        "`no`, `mmh`, `sad`, `angry`, `defiant`, `devastated`, `impatient`, `mock`."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "name": types.Schema(
+                                type=types.Type.STRING,
+                                description="Exact Microduck skill or emotion name from the supported list.",
+                            ),
+                        },
+                        required=["name"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="look",
+                    description=(
+                        "Point Microduck's head/eyes in a direction (e.g. 'schau nach links/rechts/oben/unten/geradeaus', "
+                        "'look left/right/up/down/ahead')."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "direction": types.Schema(
+                                type=types.Type.STRING,
+                                description="Direction: ahead, left, right, up, down, up_left, or up_right.",
+                            ),
+                        },
+                        required=["direction"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="set_flashlight",
+                    description=(
+                        "Turn Microduck's face RGB flashlight LED on or off, optionally setting its color "
+                        "(e.g. 'Licht an', 'Taschenlampe aus', 'mach dein Licht rot/blau/grün')."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "state": types.Schema(
+                                type=types.Type.STRING,
+                                description="State: 'on', 'off', or 'toggle'.",
+                            ),
+                            "color": types.Schema(
+                                type=types.Type.STRING,
+                                description="Optional color: white, red, green, blue, yellow, cyan, or magenta.",
+                            ),
+                        },
+                        required=["state"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="wake_up",
+                    description=(
+                        "Power on Microduck's joints and stand up via its balancing policy (`init` + `enable`). "
+                        "Use when the duck is lying limp/relaxed and asked to wake up ('wach auf', 'steh auf')."
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="relax_motors",
+                    description=(
+                        "Cut power to Microduck's motors so it goes limp/sleeps. ONLY call when explicitly "
+                        "asked to relax, sleep, or turn off motors ('Motoren aus', 'schlaf', 'entspann dich')."
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="list_skills",
+                    description="List the available physical skills installed on the Microduck robot.",
+                ),
                 types.FunctionDeclaration(
                     name="get_robot_health",
                     description="Check the Microduck's battery, temperature, and motor health.",
@@ -149,7 +224,7 @@ class LiveDuckConfig:
     dry_run_robot: bool | None = None
     memory_path: Path = DEFAULT_MEMORY_PATH
     speakers_path: Path = DEFAULT_SPEAKERS_PATH
-    speaker_threshold: float = 0.80
+    speaker_threshold: float = 0.72
 
 
 class LiveDuckSession:

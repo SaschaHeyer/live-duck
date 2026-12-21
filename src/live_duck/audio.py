@@ -36,18 +36,22 @@ def _has_alsa_cli() -> bool:
     return bool(shutil.which("arecord") and shutil.which("aplay"))
 
 
-def synthesize_chime(notes_hz: list[float], note_sec: float = 0.11, volume: float = 0.90) -> bytes:
-    """Synthesize a clean multi-note sine chime as 24 kHz 16-bit mono PCM."""
-    parts: list[np.ndarray] = []
+def synthesize_chime(notes_hz: list[float], note_sec: float = 0.13, volume: float = 0.90) -> bytes:
+    """Synthesize a clean multi-note sine chime as 24 kHz 16-bit mono PCM.
+
+    Includes a 120 ms silent lead-in so Microduck's speaker amp wakes up before
+    the first note plays.
+    """
+    parts: list[np.ndarray] = [np.zeros(int(OUTPUT_SAMPLE_RATE * 0.12), dtype=np.float32)]
     n_samples = int(OUTPUT_SAMPLE_RATE * note_sec)
-    fade = min(int(OUTPUT_SAMPLE_RATE * 0.012), n_samples // 4)
+    fade = min(int(OUTPUT_SAMPLE_RATE * 0.014), n_samples // 4)
     env = np.ones(n_samples, dtype=np.float32)
     if fade > 0:
         env[:fade] = np.linspace(0.0, 1.0, fade, dtype=np.float32)
         env[-fade:] = np.linspace(1.0, 0.0, fade, dtype=np.float32)
 
     t = np.arange(n_samples, dtype=np.float32) / OUTPUT_SAMPLE_RATE
-    gap = np.zeros(int(OUTPUT_SAMPLE_RATE * 0.02), dtype=np.float32)
+    gap = np.zeros(int(OUTPUT_SAMPLE_RATE * 0.045), dtype=np.float32)
 
     for idx, freq in enumerate(notes_hz):
         tone = np.sin(2.0 * np.pi * freq * t) * env * volume

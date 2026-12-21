@@ -24,6 +24,26 @@ def test_robot_dry_run_dispatch():
     res_bad = asyncio.run(ctrl.dispatch_tool("do_action", {"name": "sad; rm -rf /"}))
     assert res_bad["ok"] is False
 
+    res_sit = asyncio.run(ctrl.dispatch_tool("sit_or_stand", {}))
+    assert res_sit["ok"] is True
+    assert "robotctl robot do sit_toggle" in res_sit["output"]
+
+    res_look = asyncio.run(ctrl.dispatch_tool("look", {"direction": "left"}))
+    assert res_look["ok"] is True
+    assert "robotctl robot look 1.0 0.7 0.0" in res_look["output"]
+
+    res_light = asyncio.run(ctrl.dispatch_tool("set_flashlight", {"state": "on", "color": "blue"}))
+    assert res_light["ok"] is True
+    assert "robotctl flashlight on --color blue" in res_light["output"]
+
+    res_wake = asyncio.run(ctrl.dispatch_tool("wake_up", {}))
+    assert res_wake["ok"] is True
+    assert "robotctl robot enable" in res_wake["output"]
+
+    res_relax = asyncio.run(ctrl.dispatch_tool("relax_motors", {}))
+    assert res_relax["ok"] is True
+    assert "robotctl robot relax --yes" in res_relax["output"]
+
     res_unknown = asyncio.run(ctrl.dispatch_tool("nonexistent", {}))
     assert res_unknown["ok"] is False
 
@@ -32,7 +52,20 @@ def test_build_robot_tools():
     tools = build_robot_tools()
     assert len(tools) == 1
     names = {fd.name for fd in tools[0].function_declarations}
-    assert names == {"quack", "do_action", "list_skills", "get_robot_health", "remember_fact", "recall_memories", "forget_fact"}
+    assert names == {
+        "quack",
+        "sit_or_stand",
+        "do_action",
+        "look",
+        "set_flashlight",
+        "wake_up",
+        "relax_motors",
+        "list_skills",
+        "get_robot_health",
+        "remember_fact",
+        "recall_memories",
+        "forget_fact",
+    }
 
 
 def test_cli_parse_args():

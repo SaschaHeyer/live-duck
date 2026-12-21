@@ -82,8 +82,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--speaker-threshold",
         type=float,
-        default=0.80,
-        help="Cosine similarity threshold for speaker recognition (default: 0.80).",
+        default=0.72,
+        help="Cosine similarity threshold for speaker recognition (default: 0.72).",
     )
     parser.add_argument(
         "--list-devices",
