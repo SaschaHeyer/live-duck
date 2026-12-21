@@ -64,8 +64,8 @@ _DCT_CACHE: dict[tuple[int, int], np.ndarray] = {}
 def extract_voiceprint(
     pcm_16k: bytes,
     sample_rate: int = INPUT_SAMPLE_RATE,
-    min_voiced_frames: int = 25,
-    energy_threshold: float = 0.012,
+    min_voiced_frames: int = 18,
+    energy_threshold: float = 0.006,
 ) -> np.ndarray | None:
     """Extract an L2-normalized speaker voiceprint from 16-bit mono PCM audio.
 
@@ -77,29 +77,27 @@ def extract_voiceprint(
     if samples.size < int(sample_rate * 0.4):
         return None
 
-    # Pre-emphasis
-    emphasized = np.append(samples[0], samples[1:] - 0.97 * samples[:-1])
-
     frame_len = int(0.025 * sample_rate)  # 400 samples @ 16kHz
     frame_step = int(0.010 * sample_rate)  # 160 samples @ 16kHz
     n_fft = 512
     n_mels = 26
     n_ceps = 20
 
-    num_frames = 1 + (len(emphasized) - frame_len) // frame_step
+    num_frames = 1 + (len(samples) - frame_len) // frame_step
     if num_frames < min_voiced_frames:
         return None
 
-    # Strided framing
+    # Energy VAD on raw signal (before pre-emphasis attenuates vocal fundamentals)
     indices = np.arange(frame_len)[None, :] + np.arange(num_frames)[:, None] * frame_step
-    frames = emphasized[indices]
-
-    # Simple energy VAD to keep only voiced speech frames
-    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-10)
+    raw_frames = samples[indices]
+    rms = np.sqrt(np.mean(raw_frames * raw_frames, axis=1) + 1e-10)
     voiced_mask = rms > energy_threshold
     if int(np.sum(voiced_mask)) < min_voiced_frames:
         return None
-    frames = frames[voiced_mask]
+
+    # Pre-emphasis for MFCC extraction
+    emphasized = np.append(samples[0], samples[1:] - 0.97 * samples[:-1])
+    frames = emphasized[indices][voiced_mask]
 
     # Window + FFT power spectrum
     window = np.hanning(frame_len).astype(np.float32)
@@ -205,7 +203,7 @@ class SpeakerStore:
     def identify(
         self,
         pcm_16k: bytes,
-        threshold: float = 0.80,
+        threshold: float = 0.72,
         margin: float = 0.03,
     ) -> tuple[str | None, float]:
         """Return (speaker_name, cosine_score) or (None, best_score) if below threshold."""
@@ -248,7 +246,7 @@ class SpeakerStore:
     def score_all(
         self,
         pcm_16k: bytes,
-        threshold: float = 0.80,
+        threshold: float = 0.72,
         margin: float = 0.03,
     ) -> dict:
         """Score audio against every enrolled speaker for live UI diagnostics."""
@@ -290,7 +288,7 @@ class SpeakerStreamTracker:
         self,
         store: SpeakerStore,
         window_sec: float = 1.6,
-        threshold: float = 0.80,
+        threshold: float = 0.72,
         cooldown_sec: float = 2.0,
     ) -> None:
         self.store = store

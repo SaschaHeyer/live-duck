@@ -281,8 +281,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="threshold-row">
         <span>Match threshold</span>
-        <input id="thresholdSlider" type="range" min="0.65" max="0.95" step="0.01" value="0.80" />
-        <strong id="thresholdVal">0.80</strong>
+        <input id="thresholdSlider" type="range" min="0.55" max="0.95" step="0.01" value="0.72" />
+        <strong id="thresholdVal">0.72</strong>
       </div>
       <div id="idBox" class="id-box">
         <div id="idName" class="id-name">Waiting...</div>
@@ -350,8 +350,12 @@ function downsampleTo16kInt16(float32, inputRate) {
   const outLen = Math.floor(float32.length / ratio);
   const pcm = new Int16Array(outLen);
   for (let i = 0; i < outLen; i++) {
-    const idx = Math.floor(i * ratio);
-    const s = Math.max(-1, Math.min(1, float32[idx]));
+    const start = Math.floor(i * ratio);
+    const end = Math.min(float32.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    const count = Math.max(1, end - start);
+    for (let j = start; j < end; j++) sum += float32[j];
+    const s = Math.max(-1, Math.min(1, sum / count));
     pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return pcm;
@@ -495,7 +499,8 @@ async function startLiveTest() {
     liveProcessor = liveCtx.createScriptProcessor(4096, 1, 1);
     liveBuffer = [];
     const sr = liveCtx.sampleRate;
-    const neededSamples = Math.floor(sr * 1.5);
+    await liveCtx.resume();
+    const neededSamples = Math.floor(sr * 2.0);
 
     liveProcessor.onaudioprocess = async (e) => {
       if (!liveTesting) return;
@@ -630,9 +635,9 @@ def make_handler(store: SpeakerStore) -> type[BaseHTTPRequestHandler]:
 
             if parsed.path == "/api/identify":
                 try:
-                    threshold = float(qs.get("threshold", ["0.80"])[0])
+                    threshold = float(qs.get("threshold", ["0.72"])[0])
                 except ValueError:
-                    threshold = 0.80
+                    threshold = 0.72
                 result = store.score_all(pcm, threshold=threshold)
                 self._send_json(result)
                 return
