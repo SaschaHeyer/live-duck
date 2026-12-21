@@ -8,3 +8,6 @@ build/
 *.egg-info/
 .pytest_cache/
 .DS_Store
+assets/raw/
+assets/refs/
+reels/

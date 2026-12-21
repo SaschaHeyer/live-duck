@@ -1,65 +1,228 @@
-# live-duck 🦆🎙️
+<div align="center">
 
-Real-time voice conversation (and physical robot actions) for the **Pollen Robotics Microduck** powered by the **Gemini Live API**.
+<img src="assets/microduck-talk.gif" alt="Microduck talking with magenta listening LED" width="180" />
 
-- **Bidirectional real-time audio:** streams 16 kHz mono PCM from the Microduck's microphones to Gemini Live and plays 24 kHz mono PCM responses out of its speaker.
-- **Built-in echo gating (`--half-duplex`):** mutes the mic while the duck is speaking so it doesn't hear itself on the 25 cm body (disable with `--no-half-duplex` when using headphones or PipeWire/PulseAudio AEC).
-- **Native Microduck tool calling:** Gemini Live can invoke real `robotctl` commands (`quack`, `robot do <skill/emotion>`, `policy list`, `health --json`). Automatically runs in dry-run mode on macOS/Linux laptops without `robotctl`.
+# live-duck
 
-## Quickstart (test on your laptop right now)
+**Give your 25 cm Pollen Robotics Microduck a real-time Gemini Live voice, offline Voice ID, long-term memory, and a one-button gamepad toggle.**
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
+[![Gemini Live](https://img.shields.io/badge/Gemini_3.1_Flash_Live-v1beta-8b5cf6?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+[![Microduck](https://img.shields.io/badge/Pollen_Robotics-Microduck_RK3566-f97316?style=for-the-badge)](https://github.com/pollen-robotics/microduck)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge)](LICENSE)
 
-export GEMINI_API_KEY="your-api-key"
-live-duck
+<br />
+
+<img src="assets/hero-parallax.gif" alt="Microduck 2.5D parallax showcase" width="420" />
+
+*Press **Y** on your Pro Controller → face LED turns **magenta**, head perks up with **`curious`**, duck chirps **`greet`** — start talking in English or German.*
+
+</div>
+
+---
+
+## Why this exists
+
+The [Pollen Robotics Microduck](https://github.com/pollen-robotics/microduck) already walks, sits, kicks, picks things up, and quacks on a tiny Rockchip RK3566 Linux board. **`live-duck`** turns it into an expressive desk companion with sub-second voice conversation and real physical agency — **zero cloud backend required, runs natively on the duck itself**:
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎙️ Real-Time Bidirectional Voice</h3>
+      Streams 16 kHz mono PCM from the Microduck's PDM face-mic straight into <b>Gemini 3.1 Flash Live</b> and plays 24 kHz PCM responses out of the RK809 speaker — with a built-in <code>16× tanh</code> soft-limiting preamp for the quiet PDM mic and half-duplex echo gating.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🎮 One-Button Pro Controller Toggle</h3>
+      A lightweight <code>systemd</code> daemon subscribes to <code>padd</code>'s read-only tap socket (<code>/run/padd/pad.sock</code>). Press <b>Y</b> to toggle Live Mode ON/OFF in <b>~0.3 s</b> (preloaded in-process) — <b>zero API tokens</b> while idle, zero interference with driving.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🪪 Offline Voice ID + Memory</h3>
+      Pure-NumPy MFCC + delta-MFCC voiceprints (no PyTorch!) recognize enrolled speakers locally in milliseconds and inject person-specific memories into Gemini Live. Includes a local <b>Voice ID Studio</b> web UI (<code>live-duck ui</code>).
+    </td>
+    <td width="50%" valign="top">
+      <h3>🦆 12 Native Robot &amp; Memory Tools</h3>
+      Gemini Live calls real <code>robotctl</code> commands on the duck: sit/stand, forward roll, kicks, beak pick-up, head gaze, RGB face flashlight, all 13 Microduck emotions, battery/temperature health, and persistent JSON memory.
+    </td>
+  </tr>
+</table>
+
+---
+
+## What you can say to your duck
+
+Works naturally in **English** and **German** (auto-detected by Gemini Live):
+
+| Say this… | Tool called | What happens on the Microduck |
+| :--- | :--- | :--- |
+| *"Hinsetzen!"* / *"Sit down"* / *"Stand up"* | `sit_or_stand()` | Runs `robotctl robot do sit_toggle` |
+| *"Mach dein Licht blau!"* / *"Turn off your light"* | `set_flashlight("on", "blue")` | Controls the face RGB LED (`white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`) |
+| *"Schau nach links / oben!"* / *"Look right"* | `look("left")` | Points the head via `robotctl robot look X Y Z` |
+| *"Mach eine Rolle!"* / *"Kick left!"* / *"Pick it up!"* | `do_action("roulade")` | Triggers `roulade`, `kick_left`, `kick_right`, `ground_pick` |
+| *Spontaneous reactions* | `do_action("excited")` | Expresses all 13 built-in emotions (`excited`, `curious`, `laugh`, `yes`, `no`, `sad`, `angry`, …) |
+| *"Quack!"* | `quack()` | Plays the duck's unique serial-seeded `robotctl quack` |
+| *"How's your battery?"* | `get_robot_health()` | Reads live battery %, motor & CPU temperatures via `robotctl health --json` |
+| *"Remember I love espresso"* / *"Who is talking?"* | `remember_fact` / `Voice ID` | Identifies enrolled speakers locally & persists memories in `~/.live-duck/memory.json` |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Pad["🎮 Pro Controller (Y button)"] -->|"/run/padd/pad.sock"| Toggle["live-duck pad-toggle<br/>(systemd daemon)"]
+    Toggle -->|"instant in-process toggle"| Session["LiveDuckSession<br/>(Gemini 3.1 Flash Live v1beta)"]
+
+    Mic["🎙️ Face PDM Mic<br/>arecord · 16 kHz · 16× tanh preamp"] --> Session
+    Session -->|"24 kHz PCM · EBUSY retry"| Spk["🔊 RK809 Speaker<br/>aplay + half-duplex gate"]
+
+    Mic --> VoiceID["🪪 SpeakerStore<br/>MFCC cosine Voice ID"]
+    VoiceID -->|"[Voice ID: Sascha]"| Session
+
+    Session <--> Memory["🧠 MemoryStore<br/>~/.live-duck/memory.json"]
+    Session -->|"quack · sit · look · flashlight · emotions"| Robot["🦆 robotctl → robotd<br/>15× Dynamixel XL330 + RGB LED"]
 ```
 
-With headphones on your laptop, you can enable full-duplex barge-in:
+---
+
+## Quickstart (try on your laptop first)
+
+On macOS / Linux laptops without `robotctl`, robot actions automatically run in safe **dry-run mode** so you can test voice, Voice ID, and memory immediately:
 
 ```bash
-live-duck --no-half-duplex
-```
-
-## Running on the Microduck
-
-SSH into your Microduck (Rockchip RK3566 Linux):
-
-```bash
-git clone https://github.com/saschaheyer/live-duck.git
+git clone https://github.com/SaschaHeyer/live-duck.git
 cd live-duck
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 
-# Check available ALSA mic/speaker devices
-live-duck --list-devices
+export GEMINI_API_KEY="your-gemini-api-key"
 
-# Run live-duck
-export GEMINI_API_KEY="your-api-key"
+# Optional: enroll voices in the local Voice ID Studio web UI
+live-duck ui
+
+# Start talking (add --no-half-duplex if using headphones)
 live-duck
 ```
 
-If you need to pick a specific ALSA device:
+---
+
+## Deploying directly onto the Microduck (RK3566 Yocto OS)
+
+Microduck OS ships as a minimal aarch64 Yocto image (no Python, no `libportaudio`, exclusive ALSA playback). `live-duck` handles all of this automatically with its native ALSA `arecord`/`aplay` backend and `uv`-managed Python 3.12 runtime on the persistent 49 GB `/var/lib/robot` partition.
+
+### 1. Connect the duck to Wi-Fi over Bluetooth (no opening the head!)
 
 ```bash
-live-duck --input-device 1 --output-device 1
+uvx duckctl scan
+uvx duckctl setup-code add   # scan the QR code on the duck's label
+uvx duckctl --name duck-XXXX wifi connect "<SSID>" --psk "<PASSWORD>"
+uvx duckctl --name duck-XXXX ip
 ```
 
-## CLI Options
+### 2. Unlock Wi-Fi SSH
 
-| Flag | Default | Description |
-|---|---|---|
+On shipping images, SSH over Wi-Fi is closed by default. Hold the **face RESET pinhole** (bottom-left of the face) for **5 seconds** with a pin until the duck honks and the network LED blinks blue (opens SSH for 30 minutes; `microduck@<duck-ip>`, default password `microduck`).
+
+### 3. Install `live-duck` on the persistent partition
+
+```bash
+ssh microduck@<duck-ip>
+
+# Store everything on the 49 GB persistent partition (survives A/B OS updates)
+sudo mkdir -p /var/lib/robot/live-duck/{app,bin,data,uv-cache,uv-python}
+sudo chown -R microduck:microduck /var/lib/robot/live-duck
+ln -sfn /var/lib/robot/live-duck/data ~/.live-duck
+
+# Save your Gemini API key (auto-loaded by live-duck)
+echo 'GEMINI_API_KEY=your-key-here' > ~/.live-duck/.env
+chmod 600 ~/.live-duck/.env
+
+# Install uv + Python 3.12 + live-duck
+export UV_INSTALL_DIR=/var/lib/robot/live-duck/bin
+export UV_CACHE_DIR=/var/lib/robot/live-duck/uv-cache
+export UV_PYTHON_INSTALL_DIR=/var/lib/robot/live-duck/uv-python
+curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
+
+git clone https://github.com/SaschaHeyer/live-duck.git /var/lib/robot/live-duck/app
+cd /var/lib/robot/live-duck/app
+"$UV_INSTALL_DIR/uv" venv --python 3.12 .venv
+"$UV_INSTALL_DIR/uv" pip install --python .venv/bin/python -e .
+sudo ln -sfn /var/lib/robot/live-duck/app/.venv/bin/live-duck /usr/bin/live-duck
+```
+
+*(Optional: copy `~/.live-duck/speakers.json` from your laptop via `scp` so the duck already knows your family & teammates' voices.)*
+
+### 4. Enable the Pro Controller `Y`-button systemd service
+
+```bash
+sudo tee /etc/systemd/system/live-duck-pad.service >/dev/null <<'EOF'
+[Unit]
+Description=Microduck Live Voice Mode Gamepad Toggle (Y button)
+After=network-online.target padd.service robotd.service
+Wants=network-online.target padd.service
+
+[Service]
+Type=simple
+User=microduck
+Group=microduck
+SupplementaryGroups=robot audio input
+Environment=HOME=/home/microduck
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/home/microduck
+ExecStart=/var/lib/robot/live-duck/app/.venv/bin/live-duck pad-toggle --button-code 0x132
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now live-duck-pad.service
+```
+
+Now whenever you boot your duck and pair your Pro Controller:
+- Press **`+` (Start)** → stand the duck up
+- Press **`Y`** → **magenta face LED + `curious` head perk + `greet` chirp** → talk!
+- Press **`Y` again** → **LED off + `coo` chirp** → Live Mode off (zero API cost)
+
+---
+
+## CLI Reference
+
+| Command / Flag | Default | Description |
+| :--- | :--- | :--- |
+| `live-duck` | — | Run interactive Gemini Live voice session |
+| `live-duck pad-toggle` | `--button-code 0x132` | Run the Pro Controller button toggle daemon |
+| `live-duck ui` | `127.0.0.1:8765` | Launch the local Voice ID Studio web UI |
+| `live-duck enroll <name>` | `--duration 6` | Enroll a speaker voiceprint from the microphone |
+| `live-duck speakers [--remove NAME]` | — | List or remove enrolled speakers |
+| `live-duck memories [--clear]` | — | Inspect or clear saved memories |
 | `--model` | `gemini-3.1-flash-live-preview` | Gemini Live model ID (or `GEMINI_MODEL` env) |
-| `--voice` | `Puck` | Voice name (`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`) |
-| `--half-duplex` / `--no-half-duplex` | `--half-duplex` | Gate mic while duck speaks to avoid speaker echo |
-| `--input-device` / `--output-device` | system default | Audio device index or name |
-| `--list-devices` | — | Print available audio devices and exit |
-| `--dry-run-robot` | auto | Force dry-run mode for `robotctl` calls |
-| `-v, --verbose` | off | Debug logging |
+| `--voice` | `Puck` | Prebuilt Gemini voice (`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`) |
+| `--speaker-threshold` | `0.72` | Cosine similarity threshold for Voice ID |
+| `--half-duplex` / `--no-half-duplex` | `--half-duplex` | Mute mic while duck speaks to prevent echo |
+| `--list-devices` | — | Print available PortAudio or ALSA devices |
+
+---
+
+## How the Repo Visuals & Animations Were Built
+
+Every animation in this repo (and the 60 fps LinkedIn reels in [`social/`](social/)) was produced with **zero AI video morphing** using **Gemini Nano Banana 3** (`gemini-nano-banana-3`) native 32-bit RGBA transparency workflows documented on [saschaheyer.com/log](https://saschaheyer.com/log):
+
+- **4-Layer 2.5D Parallax Reel** ([Log 08](https://saschaheyer.com/log/why-25d-parallax-reels-beat-ai-video)): One 2K Microduck studio shot decomposed into 4 pixel-locked native-RGBA depth layers (`MAE = 2.0 / 255` vs source, with Contact-Plane Coupling on `L2` so the duck's orange feet never skate on the walnut workbench) and rendered through a 3D pinhole camera at 60 fps.
+- **Native-RGBA 3×3 Mascot Sprite Sheet** ([Log 03](https://saschaheyer.com/log/growing-flowers-for-a-pricing-section)): Single 2K call with `background: "transparent"`, normalized to a 100 KB jitter-free WebP sprite sheet (`assets/microduck-talk-sheet.webp`) and 145 KB transparent README GIF (`assets/microduck-talk.gif`).
+
+<details>
+<summary>🔍 Inspect the 4 Nano Banana 3 Native-RGBA Depth Layers (Layer X-Ray · MAE 2.0 / 255)</summary>
+<br />
+<img src="assets/nb3-layers-xray.png" alt="Nano Banana 3 4-layer native RGBA decomposition X-Ray" width="100%" />
+</details>
+
+---
 
 ## License
 
-MIT
+MIT — built for the open-source [Pollen Robotics Microduck](https://github.com/pollen-robotics/microduck) community.
