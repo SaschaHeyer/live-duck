@@ -328,15 +328,33 @@ def record_enrollment_audio(
     input_device: int | str | None = None,
 ) -> bytes:
     """Record 16 kHz mono 16-bit PCM audio from the microphone for enrollment."""
-    import sounddevice as sd
+    try:
+        import sounddevice as sd
 
-    frames = int(duration_sec * INPUT_SAMPLE_RATE)
-    recording = sd.rec(
-        frames,
-        samplerate=INPUT_SAMPLE_RATE,
-        channels=CHANNELS,
-        dtype="int16",
-        device=input_device,
-    )
-    sd.wait()
-    return recording.tobytes()
+        frames = int(duration_sec * INPUT_SAMPLE_RATE)
+        recording = sd.rec(
+            frames,
+            samplerate=INPUT_SAMPLE_RATE,
+            channels=CHANNELS,
+            dtype="int16",
+            device=input_device,
+        )
+        sd.wait()
+        return recording.tobytes()
+    except (ImportError, OSError):
+        import math
+        import subprocess
+
+        cmd = [
+            "arecord",
+            "-q",
+            "-t", "raw",
+            "-f", "S16_LE",
+            "-r", str(INPUT_SAMPLE_RATE),
+            "-c", str(CHANNELS),
+            "-d", str(max(1, math.ceil(duration_sec))),
+        ]
+        if input_device is not None:
+            cmd.extend(["-D", str(input_device)])
+        res = subprocess.run(cmd, capture_output=True, check=True)
+        return res.stdout

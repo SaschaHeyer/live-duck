@@ -130,7 +130,29 @@ def _coerce_device(val: str | None) -> int | str | None:
         return val
 
 
+def _load_dotenv_files() -> None:
+    """Load key=value pairs from ~/.live-duck/.env and ./.env without overriding env."""
+    for candidate in (Path.home() / ".live-duck" / ".env", Path.cwd() / ".env"):
+        if not candidate.is_file():
+            continue
+        try:
+            for raw in candidate.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export "):].strip()
+                key, _, val = line.partition("=")
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = val
+        except OSError:
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _load_dotenv_files()
     args = parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
