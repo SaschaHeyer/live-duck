@@ -44,6 +44,20 @@ def test_robot_dry_run_dispatch():
     assert res_relax["ok"] is True
     assert "robotctl robot relax --yes" in res_relax["output"]
 
+    res_walk = asyncio.run(
+        ctrl.dispatch_tool("walk", {"direction": "forward", "duration": 2.0, "speed": 1.0})
+    )
+    assert res_walk["ok"] is True
+    assert res_walk["dry_run"] is True
+    assert "walk forward for 2.0s" in res_walk["output"]
+
+    res_walk_bad = asyncio.run(ctrl.dispatch_tool("walk", {"direction": "fly"}))
+    assert res_walk_bad["ok"] is False
+
+    res_stop = asyncio.run(ctrl.dispatch_tool("stop_walking", {}))
+    assert res_stop["ok"] is True
+    assert "robot.stop" in res_stop["output"]
+
     res_unknown = asyncio.run(ctrl.dispatch_tool("nonexistent", {}))
     assert res_unknown["ok"] is False
 
@@ -60,6 +74,8 @@ def test_build_robot_tools():
         "set_flashlight",
         "wake_up",
         "relax_motors",
+        "walk",
+        "stop_walking",
         "list_skills",
         "get_robot_health",
         "remember_fact",
@@ -205,3 +221,47 @@ def test_pad_toggle_event_parsing_and_chime():
 
     args = parse_args(["pad-toggle", "--button-code", "0x132"])
     assert args.command == "pad-toggle" and args.button_code == 306
+
+
+def test_walk_over_mock_robotd_unix_socket():
+    import json
+    import tempfile
+    from pathlib import Path
+
+    received: list[dict] = []
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="duck_") as d:
+        sock_path = str(Path(d) / "robotd.sock")
+
+        async def _run_test():
+            async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        break
+                    req = json.loads(line.decode("utf-8"))
+                    received.append(req)
+                    method = req.get("method")
+                    if method == "hello":
+                        resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"api_version": 61}}
+                    else:
+                        resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"accepted": True}}
+                    writer.write((json.dumps(resp) + "\n").encode("utf-8"))
+                    await writer.drain()
+                writer.close()
+
+            server = await asyncio.start_unix_server(handle, path=sock_path)
+            async with server:
+                ctrl = MicroduckController(dry_run=False, robot_socket=sock_path)
+                res = await ctrl.walk(direction="turn_left", duration=0.35, speed=1.0)
+                assert res["ok"] is True
+                assert "Walked turn_left" in res["output"]
+
+        asyncio.run(_run_test())
+
+    methods = [r["method"] for r in received]
+    assert methods[0] == "hello"
+    assert "robot.move" in methods
+    assert methods[-1] == "robot.stop"
+    move_req = next(r for r in received if r["method"] == "robot.move")
+    assert move_req["params"] == {"vx": 0.0, "vy": 0.0, "vyaw": 0.75}

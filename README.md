@@ -42,8 +42,8 @@ The [Pollen Robotics Microduck](https://github.com/pollen-robotics/microduck) al
       Pure-NumPy MFCC + delta-MFCC voiceprints (no PyTorch!) recognize enrolled speakers locally in milliseconds and inject person-specific memories into Gemini Live. Includes a local <b>Voice ID Studio</b> web UI (<code>live-duck ui</code>).
     </td>
     <td width="50%" valign="top">
-      <h3>🦆 12 Native Robot &amp; Memory Tools</h3>
-      Gemini Live calls real <code>robotctl</code> commands on the duck: sit/stand, forward roll, kicks, beak pick-up, head gaze, RGB face flashlight, all 13 Microduck emotions, battery/temperature health, and persistent JSON memory.
+      <h3>🦆 14 Native Robot &amp; Memory Tools</h3>
+      Gemini Live calls real <code>robotctl</code> commands and streams <code>robotd.sock</code> walking intents on the duck: walk/turn/spin, sit/stand, forward roll, kicks, beak pick-up, head gaze, RGB face flashlight, all 13 Microduck emotions, battery/temperature health, and persistent JSON memory.
     </td>
   </tr>
 </table>
@@ -56,6 +56,7 @@ Works naturally in **English** and **German** (auto-detected by Gemini Live):
 
 | Say this… | Tool called | What happens on the Microduck |
 | :--- | :--- | :--- |
+| *"Walk forward 2 steps"* / *"Turn left"* / *"Geh vorwärts"* | `walk("forward", 1.5)` | Streams safe `robot.move` velocity intents to `/run/robotd.sock` and auto-stops with `robot.stop` |
 | *"Hinsetzen!"* / *"Sit down"* / *"Stand up"* | `sit_or_stand()` | Runs `robotctl robot do sit_toggle` |
 | *"Mach dein Licht blau!"* / *"Turn off your light"* | `set_flashlight("on", "blue")` | Controls the face RGB LED (`white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`) |
 | *"Schau nach links / oben!"* / *"Look right"* | `look("left")` | Points the head via `robotctl robot look X Y Z` |

@@ -6,10 +6,33 @@ import asyncio
 import json
 import logging
 import shutil
+import time
 from dataclasses import dataclass
 from typing import Any
 
 log = logging.getLogger(__name__)
+
+DEFAULT_ROBOTD_SOCKET = "/run/robotd.sock"
+WALK_MAX_DURATION_S = 3.0
+WALK_MIN_DURATION_S = 0.3
+WALK_STEP_INTERVAL_S = 0.10
+
+# (vx m/s forward, vy m/s left, vyaw rad/s left)
+WALK_PRESETS: dict[str, tuple[float, float, float]] = {
+    "forward": (0.18, 0.0, 0.0),
+    "ahead": (0.18, 0.0, 0.0),
+    "backward": (-0.14, 0.0, 0.0),
+    "back": (-0.14, 0.0, 0.0),
+    "left": (0.0, 0.14, 0.0),
+    "strafe_left": (0.0, 0.14, 0.0),
+    "right": (0.0, -0.14, 0.0),
+    "strafe_right": (0.0, -0.14, 0.0),
+    "turn_left": (0.0, 0.0, 0.75),
+    "turn_right": (0.0, 0.0, -0.75),
+    "spin_left": (0.0, 0.0, 1.1),
+    "spin": (0.0, 0.0, 1.1),
+    "spin_right": (0.0, 0.0, -1.1),
+}
 
 
 @dataclass
@@ -30,13 +53,20 @@ class MicroduckController:
     Gemini Live tool-calling loop without the robot.
     """
 
-    def __init__(self, dry_run: bool | None = None, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        dry_run: bool | None = None,
+        timeout: float = 10.0,
+        robot_socket: str = DEFAULT_ROBOTD_SOCKET,
+    ) -> None:
         self._robotctl = shutil.which("robotctl")
         if dry_run is None:
             self.dry_run = self._robotctl is None
         else:
             self.dry_run = dry_run
         self.timeout = timeout
+        self.robot_socket = robot_socket
+        self._walk_cancel = asyncio.Event()
 
     async def _run(self, *args: str) -> RobotResult:
         cmd = ["robotctl", *args]
@@ -137,6 +167,171 @@ class MicroduckController:
         res = await self._run(*args)
         return res.to_dict()
 
+    async def _rpc_call(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        req_id: int,
+        method: str,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params if params is not None else {},
+        }
+        writer.write((json.dumps(payload) + "\n").encode("utf-8"))
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.readline(), timeout=2.0)
+        if not raw:
+            return {"error": {"message": "robotd closed socket"}}
+        try:
+            return json.loads(raw.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            return {"error": {"message": f"invalid JSON from robotd: {exc}"}}
+
+    async def walk(
+        self,
+        direction: str = "forward",
+        duration: float = 1.5,
+        speed: float = 1.0,
+    ) -> dict[str, Any]:
+        """Walk or turn Microduck by streaming `robot.move` intents to `robotd.sock`.
+
+        Duration is safely clamped to [0.3, 3.0] seconds and always ends with `robot.stop`.
+        """
+        key = direction.strip().lower().replace("-", "_").replace(" ", "_")
+        preset = WALK_PRESETS.get(key)
+        if preset is None:
+            return RobotResult(
+                ok=False,
+                output=(
+                    f"Unknown walk direction {direction!r}. Choose one of: "
+                    + ", ".join(sorted(WALK_PRESETS))
+                ),
+            ).to_dict()
+
+        try:
+            dur = max(WALK_MIN_DURATION_S, min(WALK_MAX_DURATION_S, float(duration)))
+        except (TypeError, ValueError):
+            dur = 1.5
+        try:
+            spd = max(0.4, min(1.5, float(speed)))
+        except (TypeError, ValueError):
+            spd = 1.0
+
+        vx, vy, vyaw = (round(preset[0] * spd, 3), round(preset[1] * spd, 3), round(preset[2] * spd, 3))
+
+        if self.dry_run:
+            msg = (
+                f"[dry-run] would walk {key} for {dur:.1f}s "
+                f"(vx={vx}, vy={vy}, vyaw={vyaw}) via {self.robot_socket}"
+            )
+            log.info(msg)
+            return RobotResult(ok=True, output=msg, dry_run=True).to_dict()
+
+        self._walk_cancel.clear()
+        log.info("Walking %s for %.1fs (vx=%.2f, vy=%.2f, vyaw=%.2f)", key, dur, vx, vy, vyaw)
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(self.robot_socket), timeout=2.0
+            )
+        except Exception as exc:
+            return RobotResult(
+                ok=False,
+                output=f"Could not connect to robotd at {self.robot_socket}: {exc}",
+            ).to_dict()
+
+        req_id = 1
+        sent = 0
+        try:
+            # Optional hello handshake so `robotctl monitor` attributes motion to live-duck
+            await self._rpc_call(
+                reader,
+                writer,
+                req_id,
+                "hello",
+                {"api_version": 61, "client": "live-duck"},
+            )
+            req_id += 1
+
+            deadline = time.monotonic() + dur
+            while time.monotonic() < deadline and not self._walk_cancel.is_set():
+                resp = await self._rpc_call(
+                    reader,
+                    writer,
+                    req_id,
+                    "robot.move",
+                    {"vx": vx, "vy": vy, "vyaw": vyaw},
+                )
+                req_id += 1
+                if "error" in resp:
+                    msg = resp["error"].get("message", str(resp["error"]))
+                    return RobotResult(ok=False, output=f"robot.move error: {msg}").to_dict()
+                res_obj = resp.get("result") or {}
+                if res_obj.get("accepted") is False:
+                    reason = res_obj.get("reason") or "refused (check robot is standing and enabled)"
+                    return RobotResult(ok=False, output=f"Walk refused: {reason}").to_dict()
+                sent += 1
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(
+                        self._walk_cancel.wait(),
+                        timeout=min(WALK_STEP_INTERVAL_S, remaining),
+                    )
+                except asyncio.TimeoutError:
+                    pass
+
+            status = "stopped early" if self._walk_cancel.is_set() else "done"
+            return RobotResult(
+                ok=True,
+                output=f"Walked {key} for {dur:.1f}s ({sent} ticks, {status})",
+            ).to_dict()
+        except Exception as exc:
+            return RobotResult(ok=False, output=f"Walk failed: {exc}").to_dict()
+        finally:
+            try:
+                await self._rpc_call(reader, writer, req_id, "robot.stop", {})
+            except Exception:
+                pass
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def stop_walking(self) -> dict[str, Any]:
+        """Immediately halt Microduck walking (`robot.stop` over `robotd.sock`)."""
+        self._walk_cancel.set()
+        if self.dry_run:
+            msg = f"[dry-run] would send robot.stop via {self.robot_socket}"
+            log.info(msg)
+            return RobotResult(ok=True, output=msg, dry_run=True).to_dict()
+
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(self.robot_socket), timeout=2.0
+            )
+        except Exception as exc:
+            return RobotResult(
+                ok=False,
+                output=f"Could not connect to robotd at {self.robot_socket}: {exc}",
+            ).to_dict()
+        try:
+            resp = await self._rpc_call(reader, writer, 1, "robot.stop", {})
+            if "error" in resp:
+                return RobotResult(ok=False, output=f"robot.stop error: {resp['error']}").to_dict()
+            return RobotResult(ok=True, output="Stopped walking").to_dict()
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
     async def list_skills(self) -> dict[str, Any]:
         """List installed policies/skills via `robotctl policy list`."""
         res = await self._run("policy", "list")
@@ -172,6 +367,14 @@ class MicroduckController:
             return await self.wake_up()
         if name == "relax_motors":
             return await self.relax_motors()
+        if name == "walk":
+            return await self.walk(
+                direction=str(args.get("direction", "forward")),
+                duration=args.get("duration", 1.5),
+                speed=args.get("speed", 1.0),
+            )
+        if name == "stop_walking":
+            return await self.stop_walking()
         if name == "list_skills":
             return await self.list_skills()
         if name == "get_robot_health":
