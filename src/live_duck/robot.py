@@ -115,6 +115,12 @@ class MicroduckController:
         if not clean or any(c in clean for c in ";&|$`\n\r"):
             return RobotResult(ok=False, output=f"Invalid action name: {name!r}").to_dict()
         res = await self._run("robot", "do", clean)
+        # `robotctl robot do` returns immediately after queuing the skill; give physical
+        # motions a brief settle window so Gemini doesn't ask "how was that?" before it moves.
+        if res.ok and not self.dry_run and clean in {
+            "sit_toggle", "roulade", "kick_left", "kick_right", "ground_pick"
+        }:
+            await asyncio.sleep(1.5)
         return res.to_dict()
 
     async def sit_or_stand(self) -> dict[str, Any]:
