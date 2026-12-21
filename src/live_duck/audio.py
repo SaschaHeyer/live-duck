@@ -36,7 +36,7 @@ def _has_alsa_cli() -> bool:
     return bool(shutil.which("arecord") and shutil.which("aplay"))
 
 
-def synthesize_chime(notes_hz: list[float], note_sec: float = 0.09, volume: float = 0.35) -> bytes:
+def synthesize_chime(notes_hz: list[float], note_sec: float = 0.11, volume: float = 0.90) -> bytes:
     """Synthesize a clean multi-note sine chime as 24 kHz 16-bit mono PCM."""
     parts: list[np.ndarray] = []
     n_samples = int(OUTPUT_SAMPLE_RATE * note_sec)
@@ -62,7 +62,7 @@ def synthesize_chime(notes_hz: list[float], note_sec: float = 0.09, volume: floa
 
 def play_chime(
     notes_hz: list[float],
-    note_sec: float = 0.09,
+    note_sec: float = 0.11,
     output_device: int | str | None = None,
 ) -> None:
     """Play a brief feedback chime via ALSA `aplay` (no-op if unavailable)."""
@@ -248,8 +248,11 @@ class AudioIO:
                     break
                 if self.half_duplex and self.is_speaking:
                     continue
+                # Gentle 3x digital gain for Microduck's quiet PDM face-mic
+                samples = np.frombuffer(data, dtype=np.int16).astype(np.int32) * 3
+                boosted = np.clip(samples, -32768, 32767).astype(np.int16).tobytes()
                 if self._loop is not None:
-                    self._loop.call_soon_threadsafe(self._push_mic_nonblocking, data)
+                    self._loop.call_soon_threadsafe(self._push_mic_nonblocking, boosted)
         except Exception:
             log.exception("ALSA capture loop failed")
         finally:

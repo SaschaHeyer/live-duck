@@ -1,26 +1,30 @@
 """Gamepad button toggle daemon for Microduck Live Voice Mode.
 
 Subscribes to `padd`'s read-only raw input tap (`/run/padd/pad.sock`) and toggles
-`live-duck` ON / OFF whenever the configured button is pressed (default: `BTN_WEST`,
-code 308 / 0x134 — physical **Y** on a Nintendo Switch Pro Controller, which is
+`live-duck` ON / OFF whenever the configured button is pressed (default: `BTN_C`,
+code 306 / 0x132 — physical **Y** on Sascha's Switch Pro Controller, which is
 unbound by default in `padd`).
+
+Runs `LiveDuckSession` in-process on a background asyncio thread so `google-genai`
+is imported once at daemon boot and toggling ON connects in ~0.5 s instead of
+waiting for a cold Python startup.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import os
 import select
 import signal
 import socket
-import subprocess
-import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from live_duck.audio import play_chime, synthesize_chime
+from live_duck.audio import play_chime, synthesize_chime  # noqa: F401
+from live_duck.session import LiveDuckConfig, LiveDuckSession
 
 log = logging.getLogger(__name__)
 
@@ -52,64 +56,82 @@ def extract_key_presses(message: dict[str, Any]) -> list[tuple[int, str]]:
 
 
 class LiveDuckPadToggle:
-    """Watches `padd`'s input tap and toggles a `live-duck` child process."""
+    """Watches `padd`'s input tap and toggles an in-process `LiveDuckSession`."""
 
     def __init__(
         self,
-        button_code: int = BTN_WEST_CODE,
+        config: LiveDuckConfig,
+        button_code: int = BTN_TOGGLE_CODE,
         pad_socket: str = DEFAULT_PAD_SOCKET,
-        live_duck_args: list[str] | None = None,
-        output_device: int | str | None = None,
         debounce_sec: float = 0.5,
     ) -> None:
+        self.config = config
         self.button_code = button_code
         self.pad_socket = pad_socket
-        self.live_duck_args = list(live_duck_args or [])
-        self.output_device = output_device
         self.debounce_sec = debounce_sec
 
-        self._proc: subprocess.Popen[bytes] | None = None
+        self._session_thread: threading.Thread | None = None
+        self._session_loop: asyncio.AbstractEventLoop | None = None
+        self._session_task: asyncio.Task[Any] | None = None
+        self._lock = threading.Lock()
         self._last_toggle: float = 0.0
         self._stopping = False
 
     @property
     def is_running(self) -> bool:
-        if self._proc is None:
-            return False
-        if self._proc.poll() is not None:
-            rc = self._proc.returncode
-            log.info("live-duck process exited with code %s", rc)
-            self._proc = None
-            if rc != 0:
-                play_chime([330.0, 220.0], note_sec=0.12, output_device=self.output_device)
-            return False
-        return True
+        with self._lock:
+            return self._session_thread is not None and self._session_thread.is_alive()
+
+    def _run_session_thread(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        failed = False
+        try:
+            session = LiveDuckSession(self.config)
+            task = loop.create_task(session.run())
+            with self._lock:
+                self._session_loop = loop
+                self._session_task = task
+            loop.run_until_complete(task)
+        except asyncio.CancelledError:
+            log.info("Live Voice Mode stopped")
+        except Exception:
+            failed = True
+            log.exception("Live Voice Mode session error")
+        finally:
+            with self._lock:
+                self._session_loop = None
+                self._session_task = None
+            try:
+                loop.close()
+            except Exception:
+                pass
+            if failed and not self._stopping:
+                play_chime([330.0, 220.0], note_sec=0.14, output_device=self.config.output_device)
 
     def start_live_duck(self) -> None:
         if self.is_running:
             return
-        log.info("Starting Live Voice Mode...")
-        # Quick single ack blip; session.py plays the rising two-tone chime once Gemini is connected
-        play_chime([440.0], note_sec=0.06, output_device=self.output_device)
-        cmd = [sys.executable, "-m", "live_duck.cli", *self.live_duck_args]
-        self._proc = subprocess.Popen(cmd, env=os.environ.copy())
-        log.info("Live Voice Mode ON (pid=%d)", self._proc.pid)
+        log.info("Starting Live Voice Mode (in-process)...")
+        t = threading.Thread(target=self._run_session_thread, name="live-duck-session", daemon=True)
+        with self._lock:
+            self._session_thread = t
+        t.start()
 
     def stop_live_duck(self, chime: bool = True) -> None:
-        if self._proc is not None:
-            proc = self._proc
-            self._proc = None
-            if proc.poll() is None:
-                log.info("Stopping Live Voice Mode (pid=%d)...", proc.pid)
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-            log.info("Live Voice Mode OFF")
+        with self._lock:
+            loop = self._session_loop
+            task = self._session_task
+            thread = self._session_thread
+        if loop is not None and task is not None:
+            log.info("Stopping Live Voice Mode...")
+            loop.call_soon_threadsafe(task.cancel)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=4.0)
+        with self._lock:
+            self._session_thread = None
         if chime:
-            play_chime([783.99, 523.25], output_device=self.output_device)  # G5 -> C5 (OFF)
+            play_chime([783.99, 523.25], output_device=self.config.output_device)  # G5 -> C5 (OFF)
 
     def toggle(self) -> bool:
         now = time.monotonic()
@@ -143,7 +165,7 @@ class LiveDuckPadToggle:
         signal.signal(signal.SIGINT, _on_signal)
 
         log.info(
-            "Watching %s for button code %d (0x%x) to toggle Live Voice Mode",
+            "Watching %s for button code %d (0x%x) to toggle Live Voice Mode (instant in-process)",
             self.pad_socket,
             self.button_code,
             self.button_code,
@@ -166,8 +188,6 @@ class LiveDuckPadToggle:
 
                     buf = bytearray()
                     while not self._stopping:
-                        # Reap child if it exited on its own
-                        _ = self.is_running
                         ready, _, _ = select.select([sock], [], [], 1.0)
                         if not ready:
                             continue

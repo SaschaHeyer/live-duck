@@ -308,15 +308,23 @@ class LiveDuckSession:
                 self.audio.start(loop)
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
-                done, pending = await asyncio.wait(
-                    {send_task, recv_task},
-                    return_when=asyncio.FIRST_EXCEPTION,
-                )
+                try:
+                    done, pending = await asyncio.wait(
+                        {send_task, recv_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except asyncio.CancelledError:
+                    send_task.cancel()
+                    recv_task.cancel()
+                    await asyncio.gather(send_task, recv_task, return_exceptions=True)
+                    raise
                 for task in pending:
                     task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
                 for task in done:
-                    exc = task.exception()
-                    if exc is not None:
-                        raise exc
+                    if not task.cancelled():
+                        exc = task.exception()
+                        if exc is not None:
+                            raise exc
         finally:
             self.audio.stop()

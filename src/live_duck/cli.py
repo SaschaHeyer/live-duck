@@ -234,28 +234,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "pad-toggle":
         from live_duck.pad_toggle import LiveDuckPadToggle
 
-        child_args: list[str] = [
-            "--model", args.model,
-            "--voice", args.voice,
-            "--memory-file", str(args.memory_file),
-            "--speakers-file", str(args.speakers_file),
-            "--speaker-threshold", str(args.speaker_threshold),
-        ]
-        child_args.append("--half-duplex" if args.half_duplex else "--no-half-duplex")
-        if args.input_device is not None:
-            child_args.extend(["--input-device", str(args.input_device)])
-        if args.output_device is not None:
-            child_args.extend(["--output-device", str(args.output_device)])
-        if args.dry_run_robot:
-            child_args.append("--dry-run-robot")
-        if args.verbose:
-            child_args.append("--verbose")
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not api_key:
+            print(
+                "Error: set GEMINI_API_KEY (or GOOGLE_API_KEY) in your environment or ~/.live-duck/.env.",
+                file=sys.stderr,
+            )
+            return 2
 
+        config = LiveDuckConfig(
+            api_key=api_key,
+            model=args.model,
+            voice=args.voice,
+            system_prompt=args.system_prompt,
+            input_device=_coerce_device(args.input_device),
+            output_device=_coerce_device(args.output_device),
+            half_duplex=args.half_duplex,
+            dry_run_robot=True if args.dry_run_robot else None,
+            memory_path=args.memory_file,
+            speakers_path=args.speakers_file,
+            speaker_threshold=args.speaker_threshold,
+        )
         daemon = LiveDuckPadToggle(
+            config=config,
             button_code=args.button_code,
             pad_socket=args.pad_socket,
-            live_duck_args=child_args,
-            output_device=_coerce_device(args.output_device),
         )
         daemon.run_forever()
         return 0
