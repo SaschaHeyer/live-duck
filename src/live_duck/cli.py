@@ -86,6 +86,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Cosine similarity threshold for speaker recognition (default: 0.72).",
     )
     parser.add_argument(
+        "--video-fps",
+        type=float,
+        default=float(os.environ.get("DUCK_VIDEO_FPS", "1.0")),
+        help="Continuous eye-camera vision frame rate in fps (default: 1.0; 0 disables continuous video).",
+    )
+    parser.add_argument(
         "--list-devices",
         action="store_true",
         help="List available audio devices and exit.",
@@ -254,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
             memory_path=args.memory_file,
             speakers_path=args.speakers_file,
             speaker_threshold=args.speaker_threshold,
+            video_fps=args.video_fps,
         )
         daemon = LiveDuckPadToggle(
             config=config,
@@ -283,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
         memory_path=args.memory_file,
         speakers_path=args.speakers_file,
         speaker_threshold=args.speaker_threshold,
+        video_fps=args.video_fps,
     )
 
     session = LiveDuckSession(config)

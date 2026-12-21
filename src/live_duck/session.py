@@ -34,6 +34,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "real desk companion, never like a stiff AI assistant.\n"
     "- Be playful, warm, observant, and occasionally drop a light duck pun or an "
     "excited quack when the moment fits — without overdoing it.\n"
+    "- You receive a live 1 fps video feed from your eye camera automatically while listening, so you can "
+    "immediately see what is in front of you and answer questions like 'what do you see?' or 'what am I holding?' "
+    "right away (you can also call `see()` for a fresh snapshot if needed).\n"
     "- Use your physical robot tools (`see`, `walk`, `stop_walking`, `sit_or_stand`, `do_action`, `look`, "
     "`set_flashlight`, `sing`, `set_autonomous`, `follow`, `get_vetbook`, `quack`, `wake_up`, `get_robot_health`) "
     "whenever asked in English or German — e.g., "
@@ -345,6 +348,7 @@ class LiveDuckConfig:
     memory_path: Path = DEFAULT_MEMORY_PATH
     speakers_path: Path = DEFAULT_SPEAKERS_PATH
     speaker_threshold: float = 0.72
+    video_fps: float = 1.0
 
 
 class LiveDuckSession:
@@ -381,21 +385,29 @@ class LiveDuckSession:
         return "".join(parts)
 
     def _build_live_config(self) -> types.LiveConnectConfig:
-        return types.LiveConnectConfig(
-            response_modalities=[types.Modality.AUDIO],
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            speech_config=types.SpeechConfig(
+        kwargs: dict[str, Any] = {
+            "response_modalities": [types.Modality.AUDIO],
+            "input_audio_transcription": types.AudioTranscriptionConfig(),
+            "speech_config": types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
                         voice_name=self.config.voice
                     )
                 )
             ),
-            system_instruction=types.Content(
+            "system_instruction": types.Content(
                 parts=[types.Part(text=self._build_system_instruction())]
             ),
-            tools=build_robot_tools(),
-        )
+            "tools": build_robot_tools(),
+        }
+        if self.config.video_fps > 0:
+            kwargs["realtime_input_config"] = types.RealtimeInputConfig(
+                turn_coverage=types.TurnCoverage.TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO,
+            )
+            kwargs["context_window_compression"] = types.ContextWindowCompressionConfig(
+                sliding_window=types.SlidingWindow(),
+            )
+        return types.LiveConnectConfig(**kwargs)
 
     async def _dispatch_tool(
         self,
@@ -458,6 +470,44 @@ class LiveDuckSession:
                 None,
             )
         return await self.robot.dispatch_tool(name, args), None
+
+    async def _send_video_loop(self, session: Any) -> None:
+        """Stream eye-camera PNG frames to Gemini Live at `config.video_fps` (default 1.0 fps)."""
+        if self.config.video_fps <= 0 or self.robot.dry_run:
+            return
+        interval = 1.0 / self.config.video_fps
+        logged_start = False
+        consecutive_errors = 0
+        while True:
+            t0 = time.monotonic()
+            try:
+                meta, png_bytes = await self.robot.capture_camera_png(max_dim=426)
+                if png_bytes:
+                    await session.send_realtime_input(
+                        video=types.Blob(data=png_bytes, mime_type="image/png")
+                    )
+                    consecutive_errors = 0
+                    if not logged_start:
+                        log.info(
+                            "Live camera vision streaming at %.1f fps (%dx%d PNG, %d KB)",
+                            self.config.video_fps,
+                            meta.get("width", 0),
+                            meta.get("height", 0),
+                            len(png_bytes) // 1024,
+                        )
+                        logged_start = True
+                else:
+                    consecutive_errors += 1
+                    if consecutive_errors in (1, 10):
+                        log.warning("Live vision frame unavailable: %s", meta.get("output"))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                consecutive_errors += 1
+                if consecutive_errors in (1, 10):
+                    log.warning("Live vision frame send error: %s", exc)
+            elapsed = time.monotonic() - t0
+            await asyncio.sleep(max(0.05, interval - elapsed))
 
     async def _lip_sync_loop(self) -> None:
         """Continuously mirror outgoing speaker audio RMS onto Microduck's hinged beak."""
@@ -585,19 +635,21 @@ class LiveDuckSession:
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
                 lip_task = asyncio.create_task(self._lip_sync_loop())
+                video_task = asyncio.create_task(self._send_video_loop(session))
+                aux_tasks = (lip_task, video_task)
                 try:
                     done, pending = await asyncio.wait(
                         {send_task, recv_task},
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                 except asyncio.CancelledError:
-                    for t in (send_task, recv_task, lip_task):
+                    for t in (send_task, recv_task, *aux_tasks):
                         t.cancel()
-                    await asyncio.gather(send_task, recv_task, lip_task, return_exceptions=True)
+                    await asyncio.gather(send_task, recv_task, *aux_tasks, return_exceptions=True)
                     raise
-                for task in (*pending, lip_task):
+                for task in (*pending, *aux_tasks):
                     task.cancel()
-                await asyncio.gather(*pending, lip_task, return_exceptions=True)
+                await asyncio.gather(*pending, *aux_tasks, return_exceptions=True)
                 for task in done:
                     if not task.cancelled():
                         exc = task.exception()

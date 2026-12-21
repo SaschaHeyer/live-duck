@@ -56,7 +56,7 @@ Works naturally in **English** and **German** (auto-detected by Gemini Live):
 
 | Say this… | Tool called | What happens on the Microduck |
 | :--- | :--- | :--- |
-| *"What do you see?"* / *"What am I holding?"* | `see()` | Grabs a live eye-camera UYVY frame via `robotctl frame`, converts to upright PNG, and streams it straight into Gemini Live |
+| *"What do you see?"* / *"What am I holding?"* | Continuous **1 fps** eye-camera feed (+ `see()`) | Streams upright `426×240` PNG frames continuously at 1 fps with sliding-window context compression (`--video-fps 0` for audio-only) |
 | *"Walk forward 2 steps"* / *"Turn left"* / *"Geh vorwärts"* | `walk("forward", 1.5)` | Streams safe `robot.move` velocity intents to `/run/robotd.sock` and auto-stops with `robot.stop` |
 | *"Hinsetzen!"* / *"Sit down"* / *"Stand up"* | `sit_or_stand()` | Runs `robotctl robot do sit_toggle` |
 | *"Sing a song!"* / *"Sing Happy Birthday!"* | `sing("happy_birthday")` | Plays a quacky duck-formant melody while lip-syncing the hinged beak in real time (or joins multi-duck `chorale`) |
@@ -210,6 +210,7 @@ Now whenever you boot your duck and pair your Pro Controller:
 | `--model` | `gemini-3.1-flash-live-preview` | Gemini Live model ID (or `GEMINI_MODEL` env) |
 | `--voice` | `Puck` | Prebuilt Gemini voice (`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`) |
 | `--speaker-threshold` | `0.72` | Cosine similarity threshold for Voice ID |
+| `--video-fps` | `1.0` | Continuous eye-camera vision FPS (`0` disables continuous video) |
 | `--half-duplex` / `--no-half-duplex` | `--half-duplex` | Mute mic while duck speaks to prevent echo |
 | `--list-devices` | — | Print available PortAudio or ALSA devices |
 
