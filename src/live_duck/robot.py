@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Any
+
+from live_duck.media import downsample_rgb, encode_rgb_png, uyvy_to_rgb
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +71,10 @@ class MicroduckController:
         self.timeout = timeout
         self.robot_socket = robot_socket
         self._walk_cancel = asyncio.Event()
+        self._mouth_reader: asyncio.StreamReader | None = None
+        self._mouth_writer: asyncio.StreamWriter | None = None
+        self._mouth_req_id = 1
+        self._mouth_lock = asyncio.Lock()
 
     async def _run(self, *args: str) -> RobotResult:
         cmd = ["robotctl", *args]
@@ -332,6 +340,203 @@ class MicroduckController:
             except Exception:
                 pass
 
+    async def set_mouth(self, open_amount: float) -> bool:
+        """Set Microduck's beak openness (0.0 closed .. 1.0 open) via `robot.mouth`."""
+        if self.dry_run:
+            return True
+        clamped = round(max(0.0, min(1.0, float(open_amount))), 3)
+        async with self._mouth_lock:
+            for attempt in range(2):
+                try:
+                    if self._mouth_writer is None or self._mouth_writer.is_closing():
+                        self._mouth_reader, self._mouth_writer = await asyncio.wait_for(
+                            asyncio.open_unix_connection(self.robot_socket), timeout=1.0
+                        )
+                        self._mouth_req_id = 1
+                    assert self._mouth_reader is not None and self._mouth_writer is not None
+                    resp = await self._rpc_call(
+                        self._mouth_reader,
+                        self._mouth_writer,
+                        self._mouth_req_id,
+                        "robot.mouth",
+                        {"open": clamped},
+                    )
+                    self._mouth_req_id += 1
+                    return "error" not in resp
+                except Exception:
+                    await self._drop_mouth_conn()
+                    if attempt == 1:
+                        return False
+        return False
+
+    async def _drop_mouth_conn(self) -> None:
+        if self._mouth_writer is not None:
+            try:
+                self._mouth_writer.close()
+                await self._mouth_writer.wait_closed()
+            except Exception:
+                pass
+        self._mouth_reader = None
+        self._mouth_writer = None
+
+    async def close_mouth(self) -> None:
+        """Close beak to 0.0 and release the persistent mouth IPC socket."""
+        try:
+            await self.set_mouth(0.0)
+        finally:
+            async with self._mouth_lock:
+                await self._drop_mouth_conn()
+
+    async def capture_camera_png(self, max_dim: int = 640) -> tuple[dict[str, Any], bytes | None]:
+        """Capture a live eye-camera frame via `robotctl frame` and encode as upright PNG."""
+        if self.dry_run:
+            return (
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "output": "[dry-run] would capture eye camera frame via robotctl frame",
+                },
+                None,
+            )
+
+        fd, tmp_path = tempfile.mkstemp(prefix="live_duck_frame_", suffix=".uyvy")
+        os.close(fd)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self._robotctl or "robotctl",
+                "frame",
+                "--output",
+                tmp_path,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            if proc.returncode != 0:
+                err_txt = (stderr or stdout).decode("utf-8", errors="replace").strip()
+                return ({"ok": False, "output": f"Camera snapshot failed: {err_txt}"}, None)
+
+            meta_line = stderr.decode("utf-8", errors="replace").strip().splitlines()[-1]
+            header = json.loads(meta_line)
+            width = int(header["width"])
+            height = int(header["height"])
+            rotate = int(header.get("rotate", 0))
+            with open(tmp_path, "rb") as fh:
+                raw_uyvy = fh.read()
+
+            def _encode() -> tuple[bytes, int, int]:
+                rgb = uyvy_to_rgb(raw_uyvy, width=width, height=height, rotate=rotate)
+                small = downsample_rgb(rgb, max_dim=max_dim)
+                return encode_rgb_png(small), int(small.shape[1]), int(small.shape[0])
+
+            png_bytes, out_w, out_h = await asyncio.to_thread(_encode)
+            log.info("Captured camera frame %dx%d PNG (%d KB)", out_w, out_h, len(png_bytes) // 1024)
+            return (
+                {
+                    "ok": True,
+                    "width": out_w,
+                    "height": out_h,
+                    "bytes": len(png_bytes),
+                    "message": "Fresh live camera image sent to you. Describe what you see right now.",
+                },
+                png_bytes,
+            )
+        except Exception as exc:
+            return ({"ok": False, "output": f"Camera capture error: {exc}"}, None)
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    async def set_autonomous(self, enabled: bool) -> dict[str, Any]:
+        """Enable or disable autonomous wandering (`robotctl autonomous on|off`)."""
+        state = "on" if enabled else "off"
+        res = await self._run("autonomous", state)
+        return res.to_dict()
+
+    async def follow(self, target: str = "person") -> dict[str, Any]:
+        """Follow a person or duck (`person`, `duck`, `any`, or `off`).
+
+        Uses `robot.follow` RPC when available on `robotd`, and falls back gracefully
+        with guidance when running on older daemon versions (< v71).
+        """
+        clean = target.strip().lower()
+        if clean not in {"person", "duck", "any", "off", "stop"}:
+            return RobotResult(
+                ok=False,
+                output=f"Invalid follow target {target!r}. Choose: person, duck, any, or off.",
+            ).to_dict()
+        enabled = clean not in {"off", "stop"}
+
+        if self.dry_run:
+            msg = f"[dry-run] would set follow enabled={enabled} target={clean}"
+            log.info(msg)
+            return RobotResult(ok=True, output=msg, dry_run=True).to_dict()
+
+        # Try native `robot.follow` JSON-RPC on robotd (supported on newer Microduck releases)
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(self.robot_socket), timeout=2.0
+            )
+            try:
+                params = {"enabled": enabled} if not enabled else {"enabled": True, "target": clean}
+                resp = await self._rpc_call(reader, writer, 1, "robot.follow", params)
+                if "error" not in resp:
+                    res_obj = resp.get("result") or {}
+                    if res_obj.get("accepted", True):
+                        return RobotResult(
+                            ok=True,
+                            output=f"Follow mode {'enabled for ' + clean if enabled else 'stopped'}.",
+                        ).to_dict()
+                    return RobotResult(
+                        ok=False,
+                        output=f"Follow refused: {res_obj.get('reason', 'unknown')}",
+                    ).to_dict()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        except Exception as exc:
+            log.debug("robot.follow RPC unavailable: %s", exc)
+
+        # Fallback for older robotd (e.g. API v61 before native person follower):
+        if not enabled:
+            return await self.stop_walking()
+        return {
+            "ok": False,
+            "needs_update": True,
+            "output": (
+                "Native continuous person-following requires a newer Microduck daemon (run `sudo robotctl update`). "
+                "As a workaround right now, call `see()` to locate where the speaker is and call `walk()` toward them!"
+            ),
+        }
+
+    async def get_vetbook(self) -> dict[str, Any]:
+        """Read Microduck's lifetime stats (distance walked, hours, falls, records) via `robotctl vetbook --json`."""
+        res = await self._run("vetbook", "--json")
+        if res.ok and not res.dry_run:
+            try:
+                data = json.loads(res.output)
+                # Keep the summary concise for the voice model (strip large per-servo arrays if present)
+                summary = {
+                    k: v
+                    for k, v in data.items()
+                    if k not in {"servos", "motors", "joint_history"}
+                }
+                return {"ok": True, "vetbook": summary, "dry_run": False}
+            except json.JSONDecodeError:
+                pass
+        return res.to_dict()
+
+    async def set_chorale(self, active: bool = True, piece: int | None = None) -> dict[str, Any]:
+        """Start or stop multi-duck chorale (`robotctl chorale`)."""
+        args = ["chorale"]
+        if not active:
+            args.append("--off")
+        elif piece is not None:
+            args.extend(["--piece", str(int(piece))])
+        res = await self._run(*args)
+        return res.to_dict()
+
     async def list_skills(self) -> dict[str, Any]:
         """List installed policies/skills via `robotctl policy list`."""
         res = await self._run("policy", "list")
@@ -375,6 +580,12 @@ class MicroduckController:
             )
         if name == "stop_walking":
             return await self.stop_walking()
+        if name == "set_autonomous":
+            return await self.set_autonomous(bool(args.get("enabled", True)))
+        if name == "follow":
+            return await self.follow(str(args.get("target", "person")))
+        if name == "get_vetbook":
+            return await self.get_vetbook()
         if name == "list_skills":
             return await self.list_skills()
         if name == "get_robot_health":
