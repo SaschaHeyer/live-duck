@@ -82,8 +82,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--speaker-threshold",
         type=float,
-        default=0.80,
-        help="Cosine similarity threshold for speaker recognition (default: 0.80).",
+        default=0.72,
+        help="Cosine similarity threshold for speaker recognition (default: 0.72).",
     )
     parser.add_argument(
         "--list-devices",
@@ -118,6 +118,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_mem = sub.add_parser("memories", help="View or clear Microduck's saved memories.")
     p_mem.add_argument("--clear", action="store_true", help="Clear all saved memories.")
 
+    p_pad = sub.add_parser(
+        "pad-toggle",
+        help="Watch Microduck's gamepad and toggle Live Voice Mode on a button press.",
+    )
+    p_pad.add_argument(
+        "--button-code",
+        type=lambda v: int(v, 0),
+        default=0x132,
+        help="Linux EV_KEY button code to toggle Live Mode (default: 0x132 / 306 = BTN_C, physical Y on Switch Pro).",
+    )
+    p_pad.add_argument(
+        "--pad-socket",
+        default="/run/padd/pad.sock",
+        help="Path to padd's input tap socket (default: /run/padd/pad.sock).",
+    )
+
     return parser.parse_args(argv)
 
 
@@ -130,7 +146,29 @@ def _coerce_device(val: str | None) -> int | str | None:
         return val
 
 
+def _load_dotenv_files() -> None:
+    """Load key=value pairs from ~/.live-duck/.env and ./.env without overriding env."""
+    for candidate in (Path.home() / ".live-duck" / ".env", Path.cwd() / ".env"):
+        if not candidate.is_file():
+            continue
+        try:
+            for raw in candidate.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export "):].strip()
+                key, _, val = line.partition("=")
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = val
+        except OSError:
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _load_dotenv_files()
     args = parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -191,6 +229,38 @@ def main(argv: list[str] | None = None) -> int:
             print("Cleared all saved memories.")
             return 0
         print(mem.format_all())
+        return 0
+
+    if args.command == "pad-toggle":
+        from live_duck.pad_toggle import LiveDuckPadToggle
+
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not api_key:
+            print(
+                "Error: set GEMINI_API_KEY (or GOOGLE_API_KEY) in your environment or ~/.live-duck/.env.",
+                file=sys.stderr,
+            )
+            return 2
+
+        config = LiveDuckConfig(
+            api_key=api_key,
+            model=args.model,
+            voice=args.voice,
+            system_prompt=args.system_prompt,
+            input_device=_coerce_device(args.input_device),
+            output_device=_coerce_device(args.output_device),
+            half_duplex=args.half_duplex,
+            dry_run_robot=True if args.dry_run_robot else None,
+            memory_path=args.memory_file,
+            speakers_path=args.speakers_file,
+            speaker_threshold=args.speaker_threshold,
+        )
+        daemon = LiveDuckPadToggle(
+            config=config,
+            button_code=args.button_code,
+            pad_socket=args.pad_socket,
+        )
+        daemon.run_forever()
         return 0
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")

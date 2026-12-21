@@ -24,6 +24,26 @@ def test_robot_dry_run_dispatch():
     res_bad = asyncio.run(ctrl.dispatch_tool("do_action", {"name": "sad; rm -rf /"}))
     assert res_bad["ok"] is False
 
+    res_sit = asyncio.run(ctrl.dispatch_tool("sit_or_stand", {}))
+    assert res_sit["ok"] is True
+    assert "robotctl robot do sit_toggle" in res_sit["output"]
+
+    res_look = asyncio.run(ctrl.dispatch_tool("look", {"direction": "left"}))
+    assert res_look["ok"] is True
+    assert "robotctl robot look 1.0 0.7 0.0" in res_look["output"]
+
+    res_light = asyncio.run(ctrl.dispatch_tool("set_flashlight", {"state": "on", "color": "blue"}))
+    assert res_light["ok"] is True
+    assert "robotctl flashlight on --color blue" in res_light["output"]
+
+    res_wake = asyncio.run(ctrl.dispatch_tool("wake_up", {}))
+    assert res_wake["ok"] is True
+    assert "robotctl robot enable" in res_wake["output"]
+
+    res_relax = asyncio.run(ctrl.dispatch_tool("relax_motors", {}))
+    assert res_relax["ok"] is True
+    assert "robotctl robot relax --yes" in res_relax["output"]
+
     res_unknown = asyncio.run(ctrl.dispatch_tool("nonexistent", {}))
     assert res_unknown["ok"] is False
 
@@ -32,7 +52,20 @@ def test_build_robot_tools():
     tools = build_robot_tools()
     assert len(tools) == 1
     names = {fd.name for fd in tools[0].function_declarations}
-    assert names == {"quack", "do_action", "list_skills", "get_robot_health", "remember_fact", "recall_memories", "forget_fact"}
+    assert names == {
+        "quack",
+        "sit_or_stand",
+        "do_action",
+        "look",
+        "set_flashlight",
+        "wake_up",
+        "relax_motors",
+        "list_skills",
+        "get_robot_health",
+        "remember_fact",
+        "recall_memories",
+        "forget_fact",
+    }
 
 
 def test_cli_parse_args():
@@ -145,3 +178,30 @@ def test_speaker_score_all_and_ui_cli(tmp_path):
 
     args = parse_args(["ui", "--port", "9000", "--no-browser"])
     assert args.command == "ui" and args.port == 9000 and args.no_browser is True
+
+
+def test_pad_toggle_event_parsing_and_chime():
+    from live_duck.cli import parse_args
+    from live_duck.pad_toggle import BTN_WEST_CODE, extract_key_presses, synthesize_chime
+
+    msg = {
+        "jsonrpc": "2.0",
+        "method": "pad.report",
+        "params": {
+            "report": "frame",
+            "seq": 42,
+            "events": [
+                {"kind": 1, "code": BTN_WEST_CODE, "value": 1, "name": "BTN_WEST"},
+                {"kind": 1, "code": BTN_WEST_CODE, "value": 0, "name": "BTN_WEST"},
+                {"kind": 3, "code": 0, "value": 128, "name": "ABS_X"},
+            ],
+        },
+    }
+    assert extract_key_presses(msg) == [(BTN_WEST_CODE, "BTN_WEST")]
+    assert extract_key_presses({"method": "pad.report", "params": {"report": "detached"}}) == []
+
+    pcm = synthesize_chime([523.25, 783.99])
+    assert len(pcm) > 4000 and len(pcm) % 2 == 0
+
+    args = parse_args(["pad-toggle", "--button-code", "0x132"])
+    assert args.command == "pad-toggle" and args.button_code == 306

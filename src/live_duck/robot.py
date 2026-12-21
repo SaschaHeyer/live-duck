@@ -79,6 +79,64 @@ class MicroduckController:
         res = await self._run("robot", "do", clean)
         return res.to_dict()
 
+    async def sit_or_stand(self) -> dict[str, Any]:
+        """Toggle between sitting down and standing up (`robotctl robot do sit_toggle`)."""
+        return await self.do_action("sit_toggle")
+
+    async def wake_up(self) -> dict[str, Any]:
+        """Power joints (`robot init`) and hand control to the balancing policy (`robot enable`)."""
+        r1 = await self._run("robot", "init")
+        if not r1.ok:
+            return r1.to_dict()
+        r2 = await self._run("robot", "enable")
+        return r2.to_dict()
+
+    async def relax_motors(self) -> dict[str, Any]:
+        """Cut motor torque (`robotctl robot relax --yes`). Robot will go limp."""
+        res = await self._run("robot", "relax", "--yes")
+        return res.to_dict()
+
+    async def look(self, direction: str) -> dict[str, Any]:
+        """Point the duck's head/camera in a named direction via `robotctl robot look X Y Z`."""
+        presets: dict[str, tuple[str, str, str]] = {
+            "ahead": ("1.0", "0.0", "0.0"),
+            "center": ("1.0", "0.0", "0.0"),
+            "forward": ("1.0", "0.0", "0.0"),
+            "left": ("1.0", "0.7", "0.0"),
+            "right": ("1.0", "-0.7", "0.0"),
+            "up": ("1.0", "0.0", "0.55"),
+            "down": ("1.0", "0.0", "-0.45"),
+            "up_left": ("1.0", "0.6", "0.45"),
+            "up_right": ("1.0", "-0.6", "0.45"),
+        }
+        key = direction.strip().lower().replace("-", "_").replace(" ", "_")
+        coords = presets.get(key)
+        if coords is None:
+            return RobotResult(
+                ok=False,
+                output=f"Unknown direction {direction!r}. Choose one of: {', '.join(sorted(presets))}",
+            ).to_dict()
+        res = await self._run("robot", "look", *coords)
+        return res.to_dict()
+
+    async def set_flashlight(self, state: str = "on", color: str | None = None) -> dict[str, Any]:
+        """Control the face RGB flashlight (`robotctl flashlight on|off [--color ...]`)."""
+        clean_state = state.strip().lower()
+        if clean_state not in {"on", "off", "toggle"}:
+            return RobotResult(ok=False, output=f"Invalid flashlight state: {state!r}").to_dict()
+        args = ["flashlight", clean_state]
+        if color:
+            clean_color = color.strip().lower()
+            valid_colors = {"white", "red", "green", "blue", "yellow", "cyan", "magenta"}
+            if clean_color not in valid_colors:
+                return RobotResult(
+                    ok=False,
+                    output=f"Invalid color {color!r}. Valid colors: {', '.join(sorted(valid_colors))}",
+                ).to_dict()
+            args.extend(["--color", clean_color])
+        res = await self._run(*args)
+        return res.to_dict()
+
     async def list_skills(self) -> dict[str, Any]:
         """List installed policies/skills via `robotctl policy list`."""
         res = await self._run("policy", "list")
@@ -99,8 +157,21 @@ class MicroduckController:
         args = args or {}
         if name == "quack":
             return await self.quack()
+        if name == "sit_or_stand":
+            return await self.sit_or_stand()
         if name == "do_action":
             return await self.do_action(str(args.get("name", "")))
+        if name == "look":
+            return await self.look(str(args.get("direction", "ahead")))
+        if name == "set_flashlight":
+            return await self.set_flashlight(
+                state=str(args.get("state", "on")),
+                color=args.get("color"),
+            )
+        if name == "wake_up":
+            return await self.wake_up()
+        if name == "relax_motors":
+            return await self.relax_motors()
         if name == "list_skills":
             return await self.list_skills()
         if name == "get_robot_health":

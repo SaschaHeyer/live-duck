@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from google import genai
 from google.genai import types
 
-from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO
+from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO, play_chime, play_duck_sound
 from live_duck.memory import DEFAULT_MEMORY_PATH, MemoryStore
 from live_duck.robot import MicroduckController
 from live_duck.speaker import DEFAULT_SPEAKERS_PATH, SpeakerStore, SpeakerStreamTracker
@@ -31,8 +33,15 @@ DEFAULT_SYSTEM_PROMPT = (
     "real desk companion, never like a stiff AI assistant.\n"
     "- Be playful, warm, observant, and occasionally drop a light duck pun or an "
     "excited quack when the moment fits — without overdoing it.\n"
-    "- Use your physical robot tools (`quack`, `perform_skill`, `get_robot_health`) "
-    "spontaneously to express excitement, curiosity, or greeting.\n\n"
+    "- Use your physical robot tools (`sit_or_stand`, `do_action`, `look`, `set_flashlight`, "
+    "`quack`, `wake_up`, `get_robot_health`) whenever asked in English or German — e.g., "
+    "'hinsetzen'/'sitz'/'aufstehen'/'sit down'/'stand up' -> `sit_or_stand`, "
+    "'mach eine Rolle'/'kick'/'aufheben' -> `do_action`, "
+    "'schau nach links/rechts/oben/unten' -> `look`, "
+    "'Licht an/aus'/'mach dein Licht blau' -> `set_flashlight`, "
+    "'wach auf' -> `wake_up`. Only call `relax_motors` if explicitly asked to power off/relax motors or go limp.\n"
+    "- Express emotions spontaneously with `do_action` using real Microduck emotions: "
+    "`excited`, `curious`, `laugh`, `yes`, `yes_fast`, `no`, `mmh`, `sad`, `angry`, `defiant`, `devastated`, `impatient`, `mock`.\n\n"
     "Memory & People:\n"
     "- You have long-term memory across conversations. When someone shares their name, "
     "preferences, projects, or asks you to remember something, call `remember_fact` "
@@ -54,23 +63,91 @@ def build_robot_tools() -> list[types.Tool]:
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
-            name="do_action",
-            description="Perform a physical Microduck skill or movement (e.g. walk, wave, nod, dance, rest).",
-            parameters=types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "name": types.Schema(
-                        type=types.Type.STRING,
-                        description="Name of the Microduck skill or action to run.",
+                    name="sit_or_stand",
+                    description=(
+                        "Toggle Microduck between sitting down and standing up (runs `sit_toggle`). "
+                        "Use for 'hinsetzen', 'sitz', 'setz dich hin', 'sit down', 'aufstehen', or 'stand up'."
                     ),
-                },
-                required=["name"],
-            ),
-        ),
-        types.FunctionDeclaration(
-            name="list_skills",
-            description="List the available physical skills installed on the Microduck robot.",
-        ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="do_action",
+                    description=(
+                        "Perform a physical Microduck skill or emotion. Valid names: "
+                        "skills: `sit_toggle`, `ground_pick` (pick up with beak / aufheben), "
+                        "`roulade` (forward roll / Rolle), `kick_left`, `kick_right`; "
+                        "emotions/gestures: `excited`, `curious`, `laugh`, `yes`, `yes_fast`, "
+                        "`no`, `mmh`, `sad`, `angry`, `defiant`, `devastated`, `impatient`, `mock`."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "name": types.Schema(
+                                type=types.Type.STRING,
+                                description="Exact Microduck skill or emotion name from the supported list.",
+                            ),
+                        },
+                        required=["name"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="look",
+                    description=(
+                        "Point Microduck's head/eyes in a direction (e.g. 'schau nach links/rechts/oben/unten/geradeaus', "
+                        "'look left/right/up/down/ahead')."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "direction": types.Schema(
+                                type=types.Type.STRING,
+                                description="Direction: ahead, left, right, up, down, up_left, or up_right.",
+                            ),
+                        },
+                        required=["direction"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="set_flashlight",
+                    description=(
+                        "Turn Microduck's face RGB flashlight LED on or off, optionally setting its color "
+                        "(e.g. 'Licht an', 'Taschenlampe aus', 'mach dein Licht rot/blau/grün')."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "state": types.Schema(
+                                type=types.Type.STRING,
+                                description="State: 'on', 'off', or 'toggle'.",
+                            ),
+                            "color": types.Schema(
+                                type=types.Type.STRING,
+                                description="Optional color: white, red, green, blue, yellow, cyan, or magenta.",
+                            ),
+                        },
+                        required=["state"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="wake_up",
+                    description=(
+                        "Power on Microduck's joints and stand up via its balancing policy (`init` + `enable`). "
+                        "Use when the duck is lying limp/relaxed and asked to wake up ('wach auf', 'steh auf')."
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="relax_motors",
+                    description=(
+                        "Cut power to Microduck's motors so it goes limp/sleeps. ONLY call when explicitly "
+                        "asked to relax, sleep, or turn off motors ('Motoren aus', 'schlaf', 'entspann dich')."
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="list_skills",
+                    description="List the available physical skills installed on the Microduck robot.",
+                ),
                 types.FunctionDeclaration(
                     name="get_robot_health",
                     description="Check the Microduck's battery, temperature, and motor health.",
@@ -149,7 +226,7 @@ class LiveDuckConfig:
     dry_run_robot: bool | None = None
     memory_path: Path = DEFAULT_MEMORY_PATH
     speakers_path: Path = DEFAULT_SPEAKERS_PATH
-    speaker_threshold: float = 0.80
+    speaker_threshold: float = 0.72
 
 
 class LiveDuckSession:
@@ -169,7 +246,10 @@ class LiveDuckSession:
             store=self.speakers,
             threshold=config.speaker_threshold,
         )
-        self.client = genai.Client(api_key=config.api_key)
+        self.client = genai.Client(
+            api_key=config.api_key,
+            http_options={"api_version": "v1beta"},
+        )
 
     def _build_system_instruction(self) -> str:
         parts = [self.config.system_prompt]
@@ -185,6 +265,7 @@ class LiveDuckSession:
     def _build_live_config(self) -> types.LiveConnectConfig:
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
+            input_audio_transcription=types.AudioTranscriptionConfig(),
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
@@ -219,8 +300,16 @@ class LiveDuckSession:
         return await self.robot.dispatch_tool(name, args)
 
     async def _send_mic_loop(self, session) -> None:
+        last_level_log = 0.0
         while True:
             pcm = await self.audio.mic_queue.get()
+            now = time.monotonic()
+            if now - last_level_log >= 3.0:
+                arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+                rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
+                if rms >= 500.0:
+                    log.info("Mic speech activity (rms=%.0f)", rms)
+                    last_level_log = now
             await session.send_realtime_input(
                 audio=types.Blob(
                     data=pcm,
@@ -242,40 +331,54 @@ class LiveDuckSession:
                 )
 
     async def _receive_loop(self, session) -> None:
-        async for response in session.receive():
-            server_content = getattr(response, "server_content", None)
-            if server_content is not None:
-                if getattr(server_content, "interrupted", False):
-                    log.debug("Model output interrupted by user barge-in")
-                    self.audio.clear_playback()
+        while True:
+            got_any = False
+            turn_audio_bytes = 0
+            async for response in session.receive():
+                got_any = True
+                server_content = getattr(response, "server_content", None)
+                if server_content is not None:
+                    in_tx = getattr(server_content, "input_transcription", None)
+                    if in_tx and getattr(in_tx, "text", None):
+                        log.info("Heard: %s", in_tx.text.strip())
+                    if getattr(server_content, "interrupted", False):
+                        log.debug("Model output interrupted by user barge-in")
+                        self.audio.clear_playback()
 
-                model_turn = getattr(server_content, "model_turn", None)
-                if model_turn and getattr(model_turn, "parts", None):
-                    for part in model_turn.parts:
-                        inline_data = getattr(part, "inline_data", None)
-                        if inline_data and inline_data.data:
-                            self.audio.enqueue_playback(inline_data.data)
-                        elif getattr(part, "text", None):
-                            log.info("Duck (text): %s", part.text)
+                    model_turn = getattr(server_content, "model_turn", None)
+                    if model_turn and getattr(model_turn, "parts", None):
+                        for part in model_turn.parts:
+                            inline_data = getattr(part, "inline_data", None)
+                            if inline_data and inline_data.data:
+                                if turn_audio_bytes == 0:
+                                    log.info("Duck speaking...")
+                                turn_audio_bytes += len(inline_data.data)
+                                self.audio.enqueue_playback(inline_data.data)
+                            elif getattr(part, "text", None):
+                                log.info("Duck (text): %s", part.text)
 
-            tool_call = getattr(response, "tool_call", None)
-            if tool_call and getattr(tool_call, "function_calls", None):
-                fn_responses: list[types.FunctionResponse] = []
-                for fc in tool_call.function_calls:
-                    log.info("Tool call: %s(%s)", fc.name, fc.args)
-                    result = await self._dispatch_tool(fc.name, fc.args)
-                    fn_responses.append(
-                        types.FunctionResponse(
-                            id=fc.id,
-                            name=fc.name,
-                            response=result,
+                tool_call = getattr(response, "tool_call", None)
+                if tool_call and getattr(tool_call, "function_calls", None):
+                    fn_responses: list[types.FunctionResponse] = []
+                    for fc in tool_call.function_calls:
+                        log.info("Tool call: %s(%s)", fc.name, fc.args)
+                        result = await self._dispatch_tool(fc.name, fc.args)
+                        fn_responses.append(
+                            types.FunctionResponse(
+                                id=fc.id,
+                                name=fc.name,
+                                response=result,
+                            )
                         )
-                    )
-                await session.send_tool_response(function_responses=fn_responses)
+                    await session.send_tool_response(function_responses=fn_responses)
+            if turn_audio_bytes:
+                log.info("Duck finished turn (%.2fs audio)", turn_audio_bytes / 48000.0)
+            if not got_any:
+                log.info("Gemini Live session closed by server.")
+                break
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
-        self.audio.start(loop)
         mode = "dry-run (no robotctl)" if self.robot.dry_run else "live robotctl"
         log.info(
             "Connecting to Gemini Live model=%s voice=%s robot=%s speakers=%s",
@@ -290,17 +393,40 @@ class LiveDuckSession:
                 config=self._build_live_config(),
             ) as session:
                 log.info("Connected! Speak to Microduck (Ctrl+C to quit).")
+                # Visual + physical "I'm listening!" cue: magenta LED + curious head-perk + duck greet
+                await self.robot.set_flashlight("on", "magenta")
+                await self.robot.do_action("curious")
+                played = await asyncio.to_thread(
+                    play_duck_sound, "greet", output_device=self.config.output_device
+                )
+                if not played:
+                    await asyncio.to_thread(
+                        play_chime, [523.25, 783.99], output_device=self.config.output_device
+                    )
+                self.audio.start(loop)
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
-                done, pending = await asyncio.wait(
-                    {send_task, recv_task},
-                    return_when=asyncio.FIRST_EXCEPTION,
-                )
+                try:
+                    done, pending = await asyncio.wait(
+                        {send_task, recv_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except asyncio.CancelledError:
+                    send_task.cancel()
+                    recv_task.cancel()
+                    await asyncio.gather(send_task, recv_task, return_exceptions=True)
+                    raise
                 for task in pending:
                     task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
                 for task in done:
-                    exc = task.exception()
-                    if exc is not None:
-                        raise exc
+                    if not task.cancelled():
+                        exc = task.exception()
+                        if exc is not None:
+                            raise exc
         finally:
             self.audio.stop()
+            try:
+                await asyncio.wait_for(self.robot.set_flashlight("off"), timeout=2.0)
+            except Exception:
+                pass
