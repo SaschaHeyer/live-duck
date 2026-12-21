@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue
+import random
 import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -94,6 +96,39 @@ def play_chime(
         )
     except Exception:
         log.debug("Chime playback failed", exc_info=True)
+
+
+def play_duck_sound(
+    category: str,
+    sounds_dir: str | Path = "/var/lib/robot/sounds",
+    output_device: int | str | None = None,
+) -> bool:
+    """Play a native Microduck voice WAV from `/var/lib/robot/sounds/<category>/`."""
+    if not shutil.which("aplay"):
+        return False
+    folder = Path(sounds_dir) / category
+    if not folder.is_dir():
+        return False
+    wavs = sorted(folder.glob("*.wav"))
+    if not wavs:
+        return False
+    choice = random.choice(wavs)
+    cmd = ["aplay", "-q"]
+    if output_device is not None:
+        cmd.extend(["-D", str(output_device)])
+    cmd.append(str(choice))
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        log.debug("Duck sound playback failed", exc_info=True)
+        return False
 
 
 def list_audio_devices() -> str:

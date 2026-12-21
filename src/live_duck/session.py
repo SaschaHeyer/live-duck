@@ -12,7 +12,7 @@ from typing import Any
 from google import genai
 from google.genai import types
 
-from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO, play_chime
+from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO, play_chime, play_duck_sound
 from live_duck.memory import DEFAULT_MEMORY_PATH, MemoryStore
 from live_duck.robot import MicroduckController
 from live_duck.speaker import DEFAULT_SPEAKERS_PATH, SpeakerStore, SpeakerStreamTracker
@@ -379,7 +379,11 @@ class LiveDuckSession:
                 config=self._build_live_config(),
             ) as session:
                 log.info("Connected! Speak to Microduck (Ctrl+C to quit).")
-                play_chime([523.25, 783.99], output_device=self.config.output_device)
+                # Visual + physical "I'm listening!" cue: magenta LED + perk head up + duck greet
+                await self.robot.set_flashlight("on", "magenta")
+                await self.robot.look("up")
+                if not play_duck_sound("greet", output_device=self.config.output_device):
+                    play_chime([523.25, 783.99], output_device=self.config.output_device)
                 self.audio.start(loop)
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
@@ -403,3 +407,8 @@ class LiveDuckSession:
                             raise exc
         finally:
             self.audio.stop()
+            try:
+                await asyncio.wait_for(self.robot.set_flashlight("off"), timeout=2.0)
+                await asyncio.wait_for(self.robot.look("ahead"), timeout=2.0)
+            except Exception:
+                pass

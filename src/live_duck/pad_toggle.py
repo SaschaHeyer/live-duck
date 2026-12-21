@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from live_duck.audio import play_chime, synthesize_chime  # noqa: F401
+from live_duck.audio import play_chime, play_duck_sound, synthesize_chime  # noqa: F401
 from live_duck.session import LiveDuckConfig, LiveDuckSession
 
 log = logging.getLogger(__name__)
@@ -131,7 +131,8 @@ class LiveDuckPadToggle:
         with self._lock:
             self._session_thread = None
         if chime:
-            play_chime([783.99, 523.25], output_device=self.config.output_device)  # G5 -> C5 (OFF)
+            if not play_duck_sound("coo", output_device=self.config.output_device):
+                play_chime([783.99, 523.25], output_device=self.config.output_device)
 
     def toggle(self) -> bool:
         now = time.monotonic()
