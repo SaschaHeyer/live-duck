@@ -110,6 +110,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_speakers = sub.add_parser("speakers", help="List or remove enrolled speakers.")
     p_speakers.add_argument("--remove", metavar="NAME", help="Remove an enrolled speaker.")
 
+    p_ui = sub.add_parser("ui", help="Launch the local Microduck Voice ID Studio web UI.")
+    p_ui.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1).")
+    p_ui.add_argument("--port", type=int, default=8765, help="Port to bind (default: 8765).")
+    p_ui.add_argument("--no-browser", action="store_true", help="Do not auto-open the browser.")
+
     p_mem = sub.add_parser("memories", help="View or clear Microduck's saved memories.")
     p_mem.add_argument("--clear", action="store_true", help="Clear all saved memories.")
 
@@ -167,6 +172,17 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("No speakers enrolled yet. Run: live-duck enroll <name>")
         return 0
+
+    if args.command == "ui":
+        from .web import run_voice_id_ui
+
+        run_voice_id_ui(
+            host=args.host,
+            port=args.port,
+            speakers_path=args.speakers_file,
+            open_browser=not args.no_browser,
+        )
+        return
 
     if args.command == "memories":
         mem = MemoryStore(path=args.memory_file)
