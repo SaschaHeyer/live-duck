@@ -7,8 +7,8 @@ Press **Y** on the controller:
 → It perks its head up (`curious`) and chirps a greeting
 → Now we talk in real time (English or German)
 
-Say *"Hinsetzen!"* → it sits down.
-Say *"Mach dein Licht blau!"* → its face RGB LED turns blue.
+Say *"Hey duck, sit down!"* → it sits down.
+Say *"Turn your light blue!"* → its face RGB LED turns blue.
 Ask *"Who is talking?"* → local pure-NumPy MFCC Voice ID recognizes me (`Sascha`, score `0.82`) and pulls my memories from disk — zero PyTorch, zero cloud backend.
 Press **Y** again → LED turns off, soft duck coo, zero API tokens burned while idle.
 

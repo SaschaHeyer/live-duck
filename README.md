@@ -212,11 +212,11 @@ Now whenever you boot your duck and pair your Pro Controller:
 
 Every animation in this repo (and the 60 fps LinkedIn reels in [`social/`](social/)) was produced with **zero AI video morphing** using **Gemini Nano Banana 3** (`gemini-nano-banana-3`) native 32-bit RGBA transparency workflows documented on [saschaheyer.com/log](https://saschaheyer.com/log):
 
-- **4-Layer 2.5D Parallax Reel** ([Log 08](https://saschaheyer.com/log/why-25d-parallax-reels-beat-ai-video)): One 2K Microduck studio shot decomposed into 4 pixel-locked native-RGBA depth layers (`MAE = 2.0 / 255` vs source, with Contact-Plane Coupling on `L2` so the duck's orange feet never skate on the walnut workbench) and rendered through a 3D pinhole camera at 60 fps.
-- **Native-RGBA 3×3 Mascot Sprite Sheet** ([Log 03](https://saschaheyer.com/log/growing-flowers-for-a-pricing-section)): Single 2K call with `background: "transparent"`, normalized to a 100 KB jitter-free WebP sprite sheet (`assets/microduck-talk-sheet.webp`) and 145 KB transparent README GIF (`assets/microduck-talk.gif`).
+- **4-Layer 2.5D Parallax Reel** ([Log 08](https://saschaheyer.com/log/why-25d-parallax-reels-beat-ai-video)): One 2K cool-gray nerdy hardware lab shot decomposed into pixel-locked native-RGBA depth layers (`L1` pegboard & oscilloscope wall, `L2` Contact-Plane Coupled ESD cutting mat + Microduck so its feet never skate, `L3` 3D floating speech bubbles with live dialogue, `L4` foreground vernier calipers & braided USB-C cable) and rendered through a 3D pinhole camera at 60 fps.
+- **Native-RGBA 3×3 Mascot Sprite Sheet** ([Log 03](https://saschaheyer.com/log/growing-flowers-for-a-pricing-section)): Single 2K call with `background: "transparent"`, normalized to a 100 KB jitter-free WebP sprite sheet (`assets/microduck-talk-sheet.webp`) and 146 KB transparent README GIF (`assets/microduck-talk.gif`).
 
 <details>
-<summary>🔍 Inspect the 4 Nano Banana 3 Native-RGBA Depth Layers (Layer X-Ray · MAE 2.0 / 255)</summary>
+<summary>🔍 Inspect the 4 Nano Banana 3 Native-RGBA Depth Layers (Layer X-Ray)</summary>
 <br />
 <img src="assets/nb3-layers-xray.png" alt="Nano Banana 3 4-layer native RGBA decomposition X-Ray" width="100%" />
 </details>
