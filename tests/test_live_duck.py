@@ -170,5 +170,5 @@ def test_pad_toggle_event_parsing_and_chime():
     pcm = synthesize_chime([523.25, 783.99])
     assert len(pcm) > 4000 and len(pcm) % 2 == 0
 
-    args = parse_args(["pad-toggle", "--button-code", "0x134"])
-    assert args.command == "pad-toggle" and args.button_code == 308
+    args = parse_args(["pad-toggle", "--button-code", "0x132"])
+    assert args.command == "pad-toggle" and args.button_code == 306

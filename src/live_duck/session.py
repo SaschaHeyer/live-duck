@@ -169,7 +169,10 @@ class LiveDuckSession:
             store=self.speakers,
             threshold=config.speaker_threshold,
         )
-        self.client = genai.Client(api_key=config.api_key)
+        self.client = genai.Client(
+            api_key=config.api_key,
+            http_options={"api_version": "v1beta"},
+        )
 
     def _build_system_instruction(self) -> str:
         parts = [self.config.system_prompt]

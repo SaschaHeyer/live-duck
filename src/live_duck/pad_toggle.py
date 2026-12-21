@@ -27,7 +27,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_PAD_SOCKET = "/run/padd/pad.sock"
 EV_KEY = 1
-BTN_WEST_CODE = 0x134  # 308: left face button (Switch Pro 'Y', Xbox 'X' -> unbound in padd)
+BTN_TOGGLE_CODE = 0x132  # 306: BTN_C (physical Y on Switch Pro Controller clone, unbound in padd)
+BTN_WEST_CODE = BTN_TOGGLE_CODE
 CHIME_SAMPLE_RATE = 24_000
 
 
@@ -123,8 +124,11 @@ class LiveDuckPadToggle:
         if self._proc is None:
             return False
         if self._proc.poll() is not None:
-            log.info("live-duck process exited with code %s", self._proc.returncode)
+            rc = self._proc.returncode
+            log.info("live-duck process exited with code %s", rc)
             self._proc = None
+            if rc != 0:
+                play_chime([330.0, 220.0], note_sec=0.12, output_device=self.output_device)
             return False
         return True
 

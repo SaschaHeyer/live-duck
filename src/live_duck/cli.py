@@ -125,8 +125,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_pad.add_argument(
         "--button-code",
         type=lambda v: int(v, 0),
-        default=0x134,
-        help="Linux EV_KEY button code to toggle Live Mode (default: 0x134 / 308 = BTN_WEST, physical Y on Switch Pro).",
+        default=0x132,
+        help="Linux EV_KEY button code to toggle Live Mode (default: 0x132 / 306 = BTN_C, physical Y on Switch Pro).",
     )
     p_pad.add_argument(
         "--pad-socket",
