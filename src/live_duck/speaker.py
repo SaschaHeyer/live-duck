@@ -233,6 +233,56 @@ class SpeakerStore:
         return best_name, best_score
 
 
+
+    def list_profiles(self) -> list[dict]:
+        """Return metadata for all enrolled speakers."""
+        return [
+            {
+                "name": name,
+                "samples": int(data.get("samples", 1)),
+                "updated_at": data.get("updated_at", ""),
+            }
+            for name, data in sorted(self._speakers.items())
+        ]
+
+    def score_all(
+        self,
+        pcm_16k: bytes,
+        threshold: float = 0.80,
+        margin: float = 0.03,
+    ) -> dict:
+        """Score audio against every enrolled speaker for live UI diagnostics."""
+        if not self._speakers:
+            return {"matched": None, "score": 0.0, "scores": [], "speech_detected": False}
+        vec = extract_voiceprint(pcm_16k)
+        if vec is None:
+            return {
+                "matched": None,
+                "score": 0.0,
+                "scores": [{"name": n, "score": 0.0} for n in sorted(self._speakers)],
+                "speech_detected": False,
+            }
+        ranked: list[tuple[str, float]] = []
+        for name, data in self._speakers.items():
+            ref = np.asarray(data["embedding"], dtype=np.float32)
+            score = float(np.dot(vec, ref))
+            ranked.append((name, max(0.0, min(1.0, score))))
+        ranked.sort(key=lambda item: item[1], reverse=True)
+        best_name, best_score = ranked[0]
+        second_score = ranked[1][1] if len(ranked) > 1 else 0.0
+        matched = (
+            best_name
+            if best_score >= threshold and (len(ranked) == 1 or (best_score - second_score) >= margin)
+            else None
+        )
+        return {
+            "matched": matched,
+            "score": round(best_score, 4),
+            "scores": [{"name": n, "score": round(s, 4)} for n, s in ranked],
+            "speech_detected": True,
+        }
+
+
 class SpeakerStreamTracker:
     """Tracks who is currently speaking from live 16 kHz PCM mic chunks."""
 

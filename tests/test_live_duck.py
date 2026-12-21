@@ -125,3 +125,23 @@ def test_cli_subcommands_parse():
 
     a3 = parse_args(["memories", "--clear"])
     assert a3.command == "memories" and a3.clear is True
+
+
+def test_speaker_score_all_and_ui_cli(tmp_path):
+    from live_duck.cli import parse_args
+    from live_duck.speaker import SpeakerStore
+
+    store = SpeakerStore(path=tmp_path / "speakers.json")
+    va = _synth_voice(125.0)
+    vb = _synth_voice(285.0)
+    assert store.enroll("Sascha", va)
+    assert store.enroll("Alex", vb)
+
+    res = store.score_all(va, threshold=0.80)
+    assert res["matched"] == "Sascha"
+    assert res["speech_detected"] is True
+    assert len(res["scores"]) == 2
+    assert res["scores"][0]["name"] == "Sascha"
+
+    args = parse_args(["ui", "--port", "9000", "--no-browser"])
+    assert args.command == "ui" and args.port == 9000 and args.no_browser is True
