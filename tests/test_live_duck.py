@@ -354,3 +354,35 @@ def test_beak_lip_sync_envelope_and_mouth_ipc():
     assert [r["method"] for r in received] == ["robot.mouth", "robot.mouth"]
     assert received[0]["params"] == {"open": 0.75}
     assert received[1]["params"] == {"open": 0.0}
+
+
+def test_see_tool_sends_video_blob(tmp_path):
+    from live_duck.session import LiveDuckConfig, LiveDuckSession
+
+    sess = LiveDuckSession(
+        LiveDuckConfig(
+            api_key="test-key",
+            dry_run_robot=True,
+            memory_path=tmp_path / "mem.json",
+            speakers_path=tmp_path / "spk.json",
+        )
+    )
+    fake_png = b"\x89PNG\r\n\x1a\nfake"
+
+    async def fake_capture(max_dim: int = 480):
+        return ({"ok": True, "width": 426, "height": 240}, fake_png)
+
+    sess.robot.capture_camera_png = fake_capture  # type: ignore[method-assign]
+
+    calls: list[dict] = []
+
+    class FakeLiveSession:
+        async def send_realtime_input(self, **kwargs):
+            calls.append(kwargs)
+
+    res = asyncio.run(sess._dispatch_tool("see", {}, session=FakeLiveSession()))
+    assert res["ok"] is True
+    assert len(calls) == 1
+    assert "video" in calls[0] and "media" not in calls[0]
+    assert calls[0]["video"].mime_type == "image/png"
+    assert calls[0]["video"].data == fake_png

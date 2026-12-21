@@ -387,7 +387,7 @@ class MicroduckController:
             async with self._mouth_lock:
                 await self._drop_mouth_conn()
 
-    async def capture_camera_png(self, max_dim: int = 640) -> tuple[dict[str, Any], bytes | None]:
+    async def capture_camera_png(self, max_dim: int = 480) -> tuple[dict[str, Any], bytes | None]:
         """Capture a live eye-camera frame via `robotctl frame` and encode as upright PNG."""
         if self.dry_run:
             return (
