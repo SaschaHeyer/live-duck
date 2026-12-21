@@ -352,6 +352,7 @@ class LiveDuckConfig:
     speakers_path: Path = DEFAULT_SPEAKERS_PATH
     speaker_threshold: float = 0.72
     video_fps: float = 1.0
+    eye_contact: bool = True
 
 
 class LiveDuckSession:
@@ -618,6 +619,7 @@ class LiveDuckSession:
             mode,
             self.speakers.names or "(none enrolled)",
         )
+        eye_contact_started = False
         try:
             async with self.client.aio.live.connect(
                 model=self.config.model,
@@ -627,6 +629,16 @@ class LiveDuckSession:
                 # Visual + physical "I'm listening!" cue: magenta LED + curious head-perk + duck greet
                 await self.robot.set_flashlight("on", "magenta")
                 await self.robot.do_action("curious")
+                if self.config.eye_contact and not self.robot.dry_run:
+                    follow_res = await self.robot.follow("person")
+                    if follow_res.get("ok"):
+                        eye_contact_started = True
+                        log.info("Native 8 Hz NPU eye-contact & person-following enabled.")
+                    else:
+                        log.info(
+                            "Native NPU eye-contact unavailable on current firmware (%s); using 1 fps Gemini vision.",
+                            follow_res.get("output", "needs update"),
+                        )
                 played = await asyncio.to_thread(
                     play_duck_sound, "greet", output_device=self.config.output_device
                 )
@@ -660,6 +672,11 @@ class LiveDuckSession:
                             raise exc
         finally:
             self.audio.stop()
+            if eye_contact_started:
+                try:
+                    await asyncio.wait_for(self.robot.follow("off"), timeout=1.5)
+                except Exception:
+                    pass
             try:
                 await asyncio.wait_for(self.robot.close_mouth(), timeout=1.5)
             except Exception:
