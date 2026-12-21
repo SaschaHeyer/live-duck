@@ -52,7 +52,7 @@ live-duck --input-device 1 --output-device 1
 
 | Flag | Default | Description |
 |---|---|---|
-| `--model` | `gemini-2.5-flash-native-audio-preview-12-2025` | Gemini Live model ID (or `GEMINI_MODEL` env) |
+| `--model` | `gemini-3.1-flash-live-preview` | Gemini Live model ID (or `GEMINI_MODEL` env) |
 | `--voice` | `Puck` | Voice name (`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`) |
 | `--half-duplex` / `--no-half-duplex` | `--half-duplex` | Gate mic while duck speaks to avoid speaker echo |
 | `--input-device` / `--output-device` | system default | Audio device index or name |

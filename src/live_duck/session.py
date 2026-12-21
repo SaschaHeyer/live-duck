@@ -15,7 +15,7 @@ from live_duck.robot import MicroduckController
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
+DEFAULT_MODEL = "gemini-3.1-flash-live-preview"
 DEFAULT_VOICE = "Puck"
 
 DEFAULT_SYSTEM_PROMPT = (
