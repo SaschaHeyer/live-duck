@@ -188,7 +188,44 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
   .threshold-row input { flex: 1; accent-color: var(--beak-orange); }
   .empty { color: var(--muted); font-size: 0.92rem; padding: 12px 0; }
-</style>
+
+    .prompt-box {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: #fffbeb;
+      border: 1.5px dashed #f59e0b;
+    }
+    .prompt-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #b45309;
+    }
+    .prompt-next {
+      background: #fef3c7;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .prompt-next:hover { background: #fde68a; }
+    .prompt-text {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.45;
+      color: #1f2937;
+      font-style: italic;
+    }
+  </style>
 </head>
 <body>
 <div class="wrap">
@@ -221,6 +258,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <p class="desc">Enter a name and speak naturally for 5 seconds. Record 2&ndash;3 samples per person for rock-solid recognition.</p>
       <label for="speakerName">Speaker Name</label>
       <input id="speakerName" type="text" placeholder="e.g. Sascha" autocomplete="off" />
+      <div class="prompt-box">
+        <div class="prompt-head">
+          <span>Read aloud while recording</span>
+          <button id="nextPromptBtn" type="button" class="prompt-next">Next prompt &#x21bb;</button>
+        </div>
+        <p id="samplePrompt" class="prompt-text"></p>
+      </div>
       <div class="btn-row">
         <button id="enrollBtn" class="btn-primary">Record 5s Sample</button>
       </div>
@@ -257,6 +301,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </div>
 
 <script>
+    const SAMPLE_PROMPTS = [
+      "\"Hey Microduck! I am training my voice so you always recognize me when we chat.\"",
+      "\"Good morning little duck — let's waddle around the desk and see what's on the agenda today.\"",
+      "\"The quick yellow duck jumped joyfully over five cozy pillows and gave a happy chirp.\"",
+      "\"Can you remember my favorite coffee order, check the weather, and tell me a quick joke?\"",
+      "\"Testing one, two, three — speaking naturally in my normal voice from start to finish.\""
+    ];
+    let promptIdx = 0;
+    const samplePromptEl = document.getElementById("samplePrompt");
+    function renderPrompt() {
+      if (samplePromptEl) samplePromptEl.textContent = SAMPLE_PROMPTS[promptIdx];
+    }
+    function nextPrompt() {
+      promptIdx = (promptIdx + 1) % SAMPLE_PROMPTS.length;
+      renderPrompt();
+    }
+    document.getElementById("nextPromptBtn").addEventListener("click", nextPrompt);
+    renderPrompt();
+
 const TARGET_SR = 16000;
 let liveTesting = false;
 let liveStream = null;
@@ -409,6 +472,7 @@ enrollBtn.addEventListener("click", async () => {
     if (out.ok) {
       enrollStatus.textContent = `Saved voiceprint for "${name}"! (Record another sample to make it even stronger.)`;
       enrollStatus.className = "status-line ok";
+      nextPrompt();
       await refreshSpeakers();
     } else {
       enrollStatus.textContent = out.error || "Too quiet — try speaking a bit louder.";
