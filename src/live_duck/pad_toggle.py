@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import select
 import shutil
 import signal
 import socket
@@ -198,24 +199,33 @@ class LiveDuckPadToggle:
                 sock: socket.socket | None = None
                 try:
                     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                    sock.settimeout(1.0)
+                    sock.settimeout(5.0)
                     sock.connect(self.pad_socket)
                     req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "pad.input"}) + "\n"
                     sock.sendall(req.encode("utf-8"))
-                    reader = sock.makefile("r", encoding="utf-8", errors="replace")
+                    sock.setblocking(False)
                     log.info("Connected to padd tap at %s", self.pad_socket)
 
+                    buf = bytearray()
                     while not self._stopping:
                         # Reap child if it exited on its own
                         _ = self.is_running
-                        try:
-                            line = reader.readline()
-                        except TimeoutError:
+                        ready, _, _ = select.select([sock], [], [], 1.0)
+                        if not ready:
                             continue
-                        if not line:
+                        chunk = sock.recv(4096)
+                        if not chunk:
                             log.warning("padd tap socket closed; reconnecting...")
                             break
-                        self._handle_line(line)
+                        buf.extend(chunk)
+                        while True:
+                            nl = buf.find(b"\n")
+                            if nl < 0:
+                                break
+                            raw_line = bytes(buf[:nl])
+                            del buf[: nl + 1]
+                            if raw_line:
+                                self._handle_line(raw_line.decode("utf-8", errors="replace"))
                 except OSError as exc:
                     if not self._stopping:
                         log.warning("padd tap connection error (%s); retrying in 2s", exc)
