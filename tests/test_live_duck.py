@@ -385,9 +385,12 @@ def test_continuous_video_config_and_loop(tmp_path):
     from google.genai import types
     from live_duck.session import LiveDuckConfig, LiveDuckSession
 
-    args = parse_args(["--video-fps", "0.5"])
+    args = parse_args(["--video-fps", "0.5", "--no-eye-contact"])
     assert args.video_fps == 0.5
-    assert parse_args([]).video_fps == 1.0
+    assert args.eye_contact is False
+    defaults = parse_args([])
+    assert defaults.video_fps == 1.0
+    assert defaults.eye_contact is True
 
     sess = LiveDuckSession(
         LiveDuckConfig(

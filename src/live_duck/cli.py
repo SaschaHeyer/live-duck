@@ -92,6 +92,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Continuous eye-camera vision frame rate in fps (default: 1.0; 0 disables continuous video).",
     )
     parser.add_argument(
+        "--eye-contact",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Auto-enable Microduck's native 8 Hz NPU person eye-contact/following during Live Mode (default: on).",
+    )
+    parser.add_argument(
         "--list-devices",
         action="store_true",
         help="List available audio devices and exit.",
@@ -261,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             speakers_path=args.speakers_file,
             speaker_threshold=args.speaker_threshold,
             video_fps=args.video_fps,
+            eye_contact=args.eye_contact,
         )
         daemon = LiveDuckPadToggle(
             config=config,
@@ -291,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         speakers_path=args.speakers_file,
         speaker_threshold=args.speaker_threshold,
         video_fps=args.video_fps,
+        eye_contact=args.eye_contact,
     )
 
     session = LiveDuckSession(config)

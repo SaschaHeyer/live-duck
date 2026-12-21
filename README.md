@@ -211,6 +211,7 @@ Now whenever you boot your duck and pair your Pro Controller:
 | `--voice` | `Puck` | Prebuilt Gemini voice (`Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`) |
 | `--speaker-threshold` | `0.72` | Cosine similarity threshold for Voice ID |
 | `--video-fps` | `1.0` | Continuous eye-camera vision FPS (`0` disables continuous video) |
+| `--eye-contact` / `--no-eye-contact` | `--eye-contact` | Auto-enable native 8 Hz NPU person eye-contact & following during Live Mode (falls back gracefully on older firmware) |
 | `--half-duplex` / `--no-half-duplex` | `--half-duplex` | Mute mic while duck speaks to prevent echo |
 | `--list-devices` | — | Print available PortAudio or ALSA devices |
 
