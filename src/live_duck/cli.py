@@ -118,6 +118,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_mem = sub.add_parser("memories", help="View or clear Microduck's saved memories.")
     p_mem.add_argument("--clear", action="store_true", help="Clear all saved memories.")
 
+    p_pad = sub.add_parser(
+        "pad-toggle",
+        help="Watch Microduck's gamepad and toggle Live Voice Mode on a button press.",
+    )
+    p_pad.add_argument(
+        "--button-code",
+        type=lambda v: int(v, 0),
+        default=0x134,
+        help="Linux EV_KEY button code to toggle Live Mode (default: 0x134 / 308 = BTN_WEST, physical Y on Switch Pro).",
+    )
+    p_pad.add_argument(
+        "--pad-socket",
+        default="/run/padd/pad.sock",
+        help="Path to padd's input tap socket (default: /run/padd/pad.sock).",
+    )
+
     return parser.parse_args(argv)
 
 
@@ -213,6 +229,35 @@ def main(argv: list[str] | None = None) -> int:
             print("Cleared all saved memories.")
             return 0
         print(mem.format_all())
+        return 0
+
+    if args.command == "pad-toggle":
+        from live_duck.pad_toggle import LiveDuckPadToggle
+
+        child_args: list[str] = [
+            "--model", args.model,
+            "--voice", args.voice,
+            "--memory-file", str(args.memory_file),
+            "--speakers-file", str(args.speakers_file),
+            "--speaker-threshold", str(args.speaker_threshold),
+        ]
+        child_args.append("--half-duplex" if args.half_duplex else "--no-half-duplex")
+        if args.input_device is not None:
+            child_args.extend(["--input-device", str(args.input_device)])
+        if args.output_device is not None:
+            child_args.extend(["--output-device", str(args.output_device)])
+        if args.dry_run_robot:
+            child_args.append("--dry-run-robot")
+        if args.verbose:
+            child_args.append("--verbose")
+
+        daemon = LiveDuckPadToggle(
+            button_code=args.button_code,
+            pad_socket=args.pad_socket,
+            live_duck_args=child_args,
+            output_device=_coerce_device(args.output_device),
+        )
+        daemon.run_forever()
         return 0
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")

@@ -145,3 +145,30 @@ def test_speaker_score_all_and_ui_cli(tmp_path):
 
     args = parse_args(["ui", "--port", "9000", "--no-browser"])
     assert args.command == "ui" and args.port == 9000 and args.no_browser is True
+
+
+def test_pad_toggle_event_parsing_and_chime():
+    from live_duck.cli import parse_args
+    from live_duck.pad_toggle import BTN_WEST_CODE, extract_key_presses, synthesize_chime
+
+    msg = {
+        "jsonrpc": "2.0",
+        "method": "pad.report",
+        "params": {
+            "report": "frame",
+            "seq": 42,
+            "events": [
+                {"kind": 1, "code": BTN_WEST_CODE, "value": 1, "name": "BTN_WEST"},
+                {"kind": 1, "code": BTN_WEST_CODE, "value": 0, "name": "BTN_WEST"},
+                {"kind": 3, "code": 0, "value": 128, "name": "ABS_X"},
+            ],
+        },
+    }
+    assert extract_key_presses(msg) == [(BTN_WEST_CODE, "BTN_WEST")]
+    assert extract_key_presses({"method": "pad.report", "params": {"report": "detached"}}) == []
+
+    pcm = synthesize_chime([523.25, 783.99])
+    assert len(pcm) > 4000 and len(pcm) % 2 == 0
+
+    args = parse_args(["pad-toggle", "--button-code", "0x134"])
+    assert args.command == "pad-toggle" and args.button_code == 308
