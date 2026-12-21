@@ -379,3 +379,50 @@ def test_see_tool_returns_inline_function_response_part(tmp_path):
     assert parts is not None and len(parts) == 1
     assert parts[0].inline_data.mime_type == "image/png"
     assert parts[0].inline_data.data == fake_png
+
+
+def test_continuous_video_config_and_loop(tmp_path):
+    from google.genai import types
+    from live_duck.session import LiveDuckConfig, LiveDuckSession
+
+    args = parse_args(["--video-fps", "0.5"])
+    assert args.video_fps == 0.5
+    assert parse_args([]).video_fps == 1.0
+
+    sess = LiveDuckSession(
+        LiveDuckConfig(
+            api_key="test-key",
+            dry_run_robot=False,
+            video_fps=20.0,
+            memory_path=tmp_path / "mem.json",
+            speakers_path=tmp_path / "spk.json",
+        )
+    )
+    cfg = sess._build_live_config()
+    assert cfg.context_window_compression is not None
+    assert cfg.realtime_input_config.turn_coverage == types.TurnCoverage.TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO
+
+    fake_png = b"\x89PNG\r\n\x1a\nframe"
+    sent: list[dict] = []
+
+    async def fake_capture(max_dim: int = 426):
+        return ({"ok": True, "width": 426, "height": 240}, fake_png)
+
+    sess.robot.capture_camera_png = fake_capture  # type: ignore[method-assign]
+
+    class FakeSession:
+        async def send_realtime_input(self, **kwargs):
+            sent.append(kwargs)
+            if len(sent) >= 2:
+                raise asyncio.CancelledError()
+
+    async def _run():
+        try:
+            await sess._send_video_loop(FakeSession())
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(_run())
+    assert len(sent) == 2
+    assert sent[0]["video"].mime_type == "image/png"
+    assert sent[0]["video"].data == fake_png
