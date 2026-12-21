@@ -287,8 +287,8 @@ class AudioIO:
                     break
                 if self.half_duplex and self.is_speaking:
                     continue
-                # Gentle 3x digital gain for Microduck's quiet PDM face-mic
-                samples = np.frombuffer(data, dtype=np.int16).astype(np.int32) * 3
+                # 5x digital gain for Microduck's quiet PDM face-mic (idle floor stays ~-48 dBFS)
+                samples = np.frombuffer(data, dtype=np.int16).astype(np.int32) * 5
                 boosted = np.clip(samples, -32768, 32767).astype(np.int16).tobytes()
                 if self._loop is not None:
                     self._loop.call_soon_threadsafe(self._push_mic_nonblocking, boosted)

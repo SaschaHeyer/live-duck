@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from google import genai
 from google.genai import types
 
@@ -263,6 +265,7 @@ class LiveDuckSession:
     def _build_live_config(self) -> types.LiveConnectConfig:
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
+            input_audio_transcription=types.AudioTranscriptionConfig(),
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
@@ -297,8 +300,16 @@ class LiveDuckSession:
         return await self.robot.dispatch_tool(name, args)
 
     async def _send_mic_loop(self, session) -> None:
+        last_level_log = 0.0
         while True:
             pcm = await self.audio.mic_queue.get()
+            now = time.monotonic()
+            if now - last_level_log >= 3.0:
+                arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+                rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
+                if rms >= 500.0:
+                    log.info("Mic speech activity (rms=%.0f)", rms)
+                    last_level_log = now
             await session.send_realtime_input(
                 audio=types.Blob(
                     data=pcm,
@@ -327,6 +338,9 @@ class LiveDuckSession:
                 got_any = True
                 server_content = getattr(response, "server_content", None)
                 if server_content is not None:
+                    in_tx = getattr(server_content, "input_transcription", None)
+                    if in_tx and getattr(in_tx, "text", None):
+                        log.info("Heard: %s", in_tx.text.strip())
                     if getattr(server_content, "interrupted", False):
                         log.debug("Model output interrupted by user barge-in")
                         self.audio.clear_playback()
@@ -379,11 +393,16 @@ class LiveDuckSession:
                 config=self._build_live_config(),
             ) as session:
                 log.info("Connected! Speak to Microduck (Ctrl+C to quit).")
-                # Visual + physical "I'm listening!" cue: magenta LED + perk head up + duck greet
+                # Visual + physical "I'm listening!" cue: magenta LED + curious head-perk + duck greet
                 await self.robot.set_flashlight("on", "magenta")
-                await self.robot.look("up")
-                if not play_duck_sound("greet", output_device=self.config.output_device):
-                    play_chime([523.25, 783.99], output_device=self.config.output_device)
+                await self.robot.do_action("curious")
+                played = await asyncio.to_thread(
+                    play_duck_sound, "greet", output_device=self.config.output_device
+                )
+                if not played:
+                    await asyncio.to_thread(
+                        play_chime, [523.25, 783.99], output_device=self.config.output_device
+                    )
                 self.audio.start(loop)
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
@@ -409,6 +428,5 @@ class LiveDuckSession:
             self.audio.stop()
             try:
                 await asyncio.wait_for(self.robot.set_flashlight("off"), timeout=2.0)
-                await asyncio.wait_for(self.robot.look("ahead"), timeout=2.0)
             except Exception:
                 pass
