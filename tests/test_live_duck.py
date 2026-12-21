@@ -58,6 +58,21 @@ def test_robot_dry_run_dispatch():
     assert res_stop["ok"] is True
     assert "robot.stop" in res_stop["output"]
 
+    res_auto = asyncio.run(ctrl.dispatch_tool("set_autonomous", {"enabled": True}))
+    assert res_auto["ok"] is True
+    assert "robotctl autonomous on" in res_auto["output"]
+
+    res_follow = asyncio.run(ctrl.dispatch_tool("follow", {"target": "person"}))
+    assert res_follow["ok"] is True
+    assert "follow" in res_follow["output"]
+
+    res_vet = asyncio.run(ctrl.dispatch_tool("get_vetbook", {}))
+    assert res_vet["ok"] is True
+    assert "robotctl vetbook --json" in res_vet["output"]
+
+    meta_cam, png_cam = asyncio.run(ctrl.capture_camera_png())
+    assert meta_cam["ok"] is True and meta_cam["dry_run"] is True and png_cam is None
+
     res_unknown = asyncio.run(ctrl.dispatch_tool("nonexistent", {}))
     assert res_unknown["ok"] is False
 
@@ -76,6 +91,11 @@ def test_build_robot_tools():
         "relax_motors",
         "walk",
         "stop_walking",
+        "see",
+        "sing",
+        "set_autonomous",
+        "follow",
+        "get_vetbook",
         "list_skills",
         "get_robot_health",
         "remember_fact",
@@ -265,3 +285,72 @@ def test_walk_over_mock_robotd_unix_socket():
     assert methods[-1] == "robot.stop"
     move_req = next(r for r in received if r["method"] == "robot.move")
     assert move_req["params"] == {"vx": 0.0, "vy": 0.0, "vyaw": 0.75}
+
+
+def test_uyvy_to_png_and_duck_songs():
+    import numpy as np
+    from live_duck.media import downsample_rgb, encode_rgb_png, synthesize_duck_song, uyvy_to_rgb
+
+    # Synthetic 16x8 neutral gray UYVY frame (U=128, Y=180, V=128, Y=180)
+    raw = bytes([128, 180, 128, 180]) * (8 * 8)
+    rgb = uyvy_to_rgb(raw, width=16, height=8, rotate=90)
+    assert rgb.shape == (16, 8, 3)  # rotated 90 deg swaps 8x16 -> 16x8
+    assert int(rgb[0, 0, 0]) == 180
+
+    small = downsample_rgb(rgb, max_dim=8)
+    assert max(small.shape[:2]) <= 8
+
+    png = encode_rgb_png(small)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert b"IEND" in png
+
+    name, pcm = synthesize_duck_song("happy birthday")
+    assert name == "happy_birthday"
+    assert len(pcm) > 48000 and len(pcm) % 2 == 0
+    arr = np.frombuffer(pcm, dtype=np.int16)
+    assert int(np.max(np.abs(arr))) > 5000
+
+
+def test_beak_lip_sync_envelope_and_mouth_ipc():
+    import json
+    import tempfile
+    from pathlib import Path
+    import numpy as np
+    from live_duck.audio import AudioIO
+
+    audio = AudioIO()
+    t = np.linspace(0, 0.2, int(24000 * 0.2), endpoint=False)
+    loud_pcm = (np.sin(2 * np.pi * 440 * t) * 20000).astype(np.int16).tobytes()
+    audio.enqueue_playback(loud_pcm)
+    assert audio.current_mouth_level() > 0.3
+    audio.clear_playback()
+    assert audio.current_mouth_level() == 0.0
+
+    received: list[dict] = []
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="duck_m_") as d:
+        sock_path = str(Path(d) / "robotd.sock")
+
+        async def _run():
+            async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        break
+                    req = json.loads(line.decode("utf-8"))
+                    received.append(req)
+                    resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"accepted": True}}
+                    writer.write((json.dumps(resp) + "\n").encode("utf-8"))
+                    await writer.drain()
+                writer.close()
+
+            server = await asyncio.start_unix_server(handle, path=sock_path)
+            async with server:
+                ctrl = MicroduckController(dry_run=False, robot_socket=sock_path)
+                assert await ctrl.set_mouth(0.75) is True
+                await ctrl.close_mouth()
+
+        asyncio.run(_run())
+
+    assert [r["method"] for r in received] == ["robot.mouth", "robot.mouth"]
+    assert received[0]["params"] == {"open": 0.75}
+    assert received[1]["params"] == {"open": 0.0}

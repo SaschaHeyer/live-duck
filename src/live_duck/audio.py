@@ -8,6 +8,7 @@ where `libportaudio` is not installed.
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import queue
 import random
@@ -170,6 +171,8 @@ class AudioIO:
         self._play_buffer = bytearray()
         self._speaking_until: float = 0.0
         self._playback_end_mono: float = 0.0
+        self._mouth_frames: collections.deque[tuple[float, float]] = collections.deque()
+        self._mouth_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._in_stream: Any = None
         self._out_stream: Any = None
@@ -188,28 +191,72 @@ class AudioIO:
     def is_speaking(self) -> bool:
         return bool(self._play_buffer) or (time.monotonic() < self._speaking_until)
 
+    def _record_mouth_envelope(self, pcm_24k: bytes, start_mono: float) -> None:
+        """Precompute 50 ms beak-open levels (0.0..0.95) for real-time lip-sync."""
+        samples = np.frombuffer(pcm_24k, dtype=np.int16).astype(np.float32) / 32768.0
+        if samples.size == 0:
+            return
+        step = int(OUTPUT_SAMPLE_RATE * 0.05)  # 50 ms = 1200 samples
+        frames: list[tuple[float, float]] = []
+        t = start_mono
+        for i in range(0, samples.size, step):
+            seg = samples[i : i + step]
+            rms = float(np.sqrt(np.mean(seg * seg)))
+            # Smooth speech loudness curve: noise floor ~0.015, full open ~0.22
+            level = max(0.0, min(0.95, (rms - 0.015) / 0.20))
+            frames.append((t, level))
+            t += seg.size / OUTPUT_SAMPLE_RATE
+        with self._mouth_lock:
+            self._mouth_frames.extend(frames)
+            # Keep bounded if playback stalls
+            while len(self._mouth_frames) > 600:
+                self._mouth_frames.popleft()
+
+    def current_mouth_level(self) -> float:
+        """Return target beak openness (0.0..0.95) for the current playback moment."""
+        now = time.monotonic()
+        with self._mouth_lock:
+            if not self._mouth_frames:
+                return 0.0
+            # Drop stale frames older than 80 ms before `now`
+            level = 0.0
+            while self._mouth_frames and self._mouth_frames[0][0] <= now:
+                _, level = self._mouth_frames.popleft()
+            if now > self._playback_end_mono + 0.08:
+                self._mouth_frames.clear()
+                return 0.0
+            return level
+
     def enqueue_playback(self, pcm_24k: bytes) -> None:
         """Append 24 kHz 16-bit mono PCM bytes to the speaker buffer."""
         if not pcm_24k:
             return
+        now = time.monotonic()
+        chunk_sec = len(pcm_24k) / (OUTPUT_SAMPLE_RATE * 2)
         if self._use_alsa:
-            now = time.monotonic()
-            chunk_sec = len(pcm_24k) / (OUTPUT_SAMPLE_RATE * 2)
-            self._playback_end_mono = max(now, self._playback_end_mono) + chunk_sec
+            start_mono = max(now, self._playback_end_mono)
+            self._playback_end_mono = start_mono + chunk_sec
             self._speaking_until = self._playback_end_mono + self.echo_tail_sec
+            self._record_mouth_envelope(pcm_24k, start_mono)
             self._alsa_play_queue.put(pcm_24k)
             return
 
+        buffered_before = len(self._play_buffer) / (OUTPUT_SAMPLE_RATE * 2)
+        start_mono = now + buffered_before
         self._play_buffer.extend(pcm_24k)
         # Keep speaking gate active for the buffered duration + tail
         buffered_sec = len(self._play_buffer) / (OUTPUT_SAMPLE_RATE * 2)
-        self._speaking_until = time.monotonic() + buffered_sec + self.echo_tail_sec
+        self._playback_end_mono = now + buffered_sec
+        self._speaking_until = self._playback_end_mono + self.echo_tail_sec
+        self._record_mouth_envelope(pcm_24k, start_mono)
 
     def clear_playback(self) -> None:
         """Immediately flush queued audio (e.g. on user barge-in/interruption)."""
         self._play_buffer.clear()
         self._speaking_until = 0.0
         self._playback_end_mono = 0.0
+        with self._mouth_lock:
+            self._mouth_frames.clear()
         if self._use_alsa:
             while True:
                 try:

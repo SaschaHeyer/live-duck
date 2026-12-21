@@ -15,6 +15,7 @@ from google import genai
 from google.genai import types
 
 from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO, play_chime, play_duck_sound
+from live_duck.media import DUCK_SONGS, synthesize_duck_song
 from live_duck.memory import DEFAULT_MEMORY_PATH, MemoryStore
 from live_duck.robot import MicroduckController
 from live_duck.speaker import DEFAULT_SPEAKERS_PATH, SpeakerStore, SpeakerStreamTracker
@@ -33,11 +34,17 @@ DEFAULT_SYSTEM_PROMPT = (
     "real desk companion, never like a stiff AI assistant.\n"
     "- Be playful, warm, observant, and occasionally drop a light duck pun or an "
     "excited quack when the moment fits — without overdoing it.\n"
-    "- Use your physical robot tools (`walk`, `stop_walking`, `sit_or_stand`, `do_action`, `look`, `set_flashlight`, "
-    "`quack`, `wake_up`, `get_robot_health`) whenever asked in English or German — e.g., "
+    "- Use your physical robot tools (`see`, `walk`, `stop_walking`, `sit_or_stand`, `do_action`, `look`, "
+    "`set_flashlight`, `sing`, `set_autonomous`, `follow`, `get_vetbook`, `quack`, `wake_up`, `get_robot_health`) "
+    "whenever asked in English or German — e.g., "
+    "'was siehst du?'/'what do you see?'/'what am I holding?' -> `see` (uses your live eye camera!), "
     "'geh vorwärts'/'lauf vor'/'komm her'/'walk forward'/'step back'/'turn left'/'dreh dich um' -> `walk`, "
     "'stop'/'halt'/'steh still' -> `stop_walking`, "
     "'hinsetzen'/'sitz'/'aufstehen'/'sit down'/'stand up' -> `sit_or_stand`, "
+    "'sing ein Lied'/'sing a song'/'sing Happy Birthday' -> `sing`, "
+    "'lauf allein rum'/'wander around on your own'/'erkunde den Raum' -> `set_autonomous`, "
+    "'folg mir'/'follow me'/'follow that duck' -> `follow` (if native follow needs an update, use `see` + `walk`!), "
+    "'wie weit bist du gelaufen?'/'how far have you walked?'/'lifetime stats' -> `get_vetbook`, "
     "'mach eine Rolle'/'kick'/'aufheben' -> `do_action`, "
     "'schau nach links/rechts/oben/unten' -> `look`, "
     "'Licht an/aus'/'mach dein Licht blau' -> `set_flashlight`, "
@@ -181,6 +188,81 @@ def build_robot_tools() -> list[types.Tool]:
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
+                    name="see",
+                    description=(
+                        "Snap a live photo from Microduck's eye camera and send it to you so you can see "
+                        "what is in front of you. Use whenever asked 'what do you see?', 'what am I holding?', "
+                        "'can you see me?', 'was siehst du?', 'was halte ich in der Hand?'."
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="sing",
+                    description=(
+                        "Sing a playful musical duck-synth song out loud while flapping your beak! "
+                        "Use for 'sing a song', 'sing Happy Birthday', 'sing Ode to Joy', 'sing ein Lied'. "
+                        "Set mode='chorale' only if explicitly asked to sing with other nearby Microducks."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "song": types.Schema(
+                                type=types.Type.STRING,
+                                description=(
+                                    "Song name: ode_to_joy, happy_birthday, twinkle, jingle_bells, or duck_march."
+                                ),
+                            ),
+                            "mode": types.Schema(
+                                type=types.Type.STRING,
+                                description="Optional: 'solo' (default, sings right away) or 'chorale' (multi-duck BLE choir).",
+                            ),
+                        },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="set_autonomous",
+                    description=(
+                        "Turn Microduck's autonomous wandering mode on or off (`autod` — explores, grooms, "
+                        "naps, avoids obstacles with ToF). Use for 'wander around on your own', 'explore', "
+                        "'lauf allein rum', or 'stop wandering'."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "enabled": types.Schema(
+                                type=types.Type.BOOLEAN,
+                                description="True to start autonomous wandering, False to stop it.",
+                            ),
+                        },
+                        required=["enabled"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="follow",
+                    description=(
+                        "Follow a person or another duck ('follow me', 'folg mir', 'follow that duck', 'stop following')."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "target": types.Schema(
+                                type=types.Type.STRING,
+                                description="Target to follow: 'person', 'duck', 'any', or 'off' to stop.",
+                            ),
+                        },
+                        required=["target"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="get_vetbook",
+                    description=(
+                        "Read Microduck's lifetime vet book stats: total meters walked, hours awake/walking/sitting, "
+                        "falls, pickups, pets, and personal records. Use for 'how far have you walked in your life?', "
+                        "'how many times have you fallen?', 'wie weit bist du schon gelaufen?'."
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
                     name="list_skills",
                     description="List the available physical skills installed on the Microduck robot.",
                 ),
@@ -315,8 +397,36 @@ class LiveDuckSession:
             tools=build_robot_tools(),
         )
 
-    async def _dispatch_tool(self, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
+    async def _dispatch_tool(
+        self,
+        name: str,
+        args: dict[str, Any] | None,
+        session: Any = None,
+    ) -> dict[str, Any]:
         args = args or {}
+        if name == "see":
+            meta, png_bytes = await self.robot.capture_camera_png()
+            if png_bytes and session is not None:
+                await session.send_realtime_input(
+                    media=types.Blob(data=png_bytes, mime_type="image/png")
+                )
+            return meta
+        if name == "sing":
+            mode = str(args.get("mode", "solo")).strip().lower()
+            if mode == "chorale":
+                return await self.robot.set_chorale(active=True)
+            song_req = str(args.get("song", "ode_to_joy"))
+            chosen, pcm = await asyncio.to_thread(synthesize_duck_song, song_req)
+            self.audio.enqueue_playback(pcm)
+            dur_s = len(pcm) / 48000.0
+            log.info("Singing solo duck song: %s (%.1fs)", chosen, dur_s)
+            return {
+                "ok": True,
+                "song": chosen,
+                "duration_sec": round(dur_s, 1),
+                "available_songs": sorted(DUCK_SONGS),
+                "message": f"Now singing '{chosen}' out loud with beak lip-sync! Keep any spoken comment very brief after the song.",
+            }
         if name == "remember_fact":
             person = args.get("person") or self.speaker_tracker.current_speaker
             return self.memory.remember(fact=str(args.get("fact", "")), person=person)
@@ -334,6 +444,23 @@ class LiveDuckSession:
                 person=args.get("person"),
             )
         return await self.robot.dispatch_tool(name, args)
+
+    async def _lip_sync_loop(self) -> None:
+        """Continuously mirror outgoing speaker audio RMS onto Microduck's hinged beak."""
+        if self.robot.dry_run:
+            return
+        last_sent = -1.0
+        try:
+            while True:
+                target = self.audio.current_mouth_level()
+                # Smooth closing and avoid redundant IPC traffic while silent
+                if abs(target - last_sent) >= 0.04 or (target == 0.0 and last_sent > 0.0):
+                    await self.robot.set_mouth(target)
+                    last_sent = target
+                await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            await self.robot.close_mouth()
+            raise
 
     async def _send_mic_loop(self, session) -> None:
         last_level_log = 0.0
@@ -398,7 +525,7 @@ class LiveDuckSession:
                     fn_responses: list[types.FunctionResponse] = []
                     for fc in tool_call.function_calls:
                         log.info("Tool call: %s(%s)", fc.name, fc.args)
-                        result = await self._dispatch_tool(fc.name, fc.args)
+                        result = await self._dispatch_tool(fc.name, fc.args, session=session)
                         fn_responses.append(
                             types.FunctionResponse(
                                 id=fc.id,
@@ -442,19 +569,20 @@ class LiveDuckSession:
                 self.audio.start(loop)
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
+                lip_task = asyncio.create_task(self._lip_sync_loop())
                 try:
                     done, pending = await asyncio.wait(
                         {send_task, recv_task},
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                 except asyncio.CancelledError:
-                    send_task.cancel()
-                    recv_task.cancel()
-                    await asyncio.gather(send_task, recv_task, return_exceptions=True)
+                    for t in (send_task, recv_task, lip_task):
+                        t.cancel()
+                    await asyncio.gather(send_task, recv_task, lip_task, return_exceptions=True)
                     raise
-                for task in pending:
+                for task in (*pending, lip_task):
                     task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+                await asyncio.gather(*pending, lip_task, return_exceptions=True)
                 for task in done:
                     if not task.cancelled():
                         exc = task.exception()
@@ -462,6 +590,10 @@ class LiveDuckSession:
                             raise exc
         finally:
             self.audio.stop()
+            try:
+                await asyncio.wait_for(self.robot.close_mouth(), timeout=1.5)
+            except Exception:
+                pass
             try:
                 await asyncio.wait_for(self.robot.set_flashlight("off"), timeout=2.0)
             except Exception:

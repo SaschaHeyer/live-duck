@@ -42,8 +42,8 @@ The [Pollen Robotics Microduck](https://github.com/pollen-robotics/microduck) al
       Pure-NumPy MFCC + delta-MFCC voiceprints (no PyTorch!) recognize enrolled speakers locally in milliseconds and inject person-specific memories into Gemini Live. Includes a local <b>Voice ID Studio</b> web UI (<code>live-duck ui</code>).
     </td>
     <td width="50%" valign="top">
-      <h3>🦆 14 Native Robot &amp; Memory Tools</h3>
-      Gemini Live calls real <code>robotctl</code> commands and streams <code>robotd.sock</code> walking intents on the duck: walk/turn/spin, sit/stand, forward roll, kicks, beak pick-up, head gaze, RGB face flashlight, all 13 Microduck emotions, battery/temperature health, and persistent JSON memory.
+      <h3>🦆 19 Native Robot, Vision &amp; Memory Tools + Beak Lip-Sync</h3>
+      Gemini Live sees through the duck's eye camera, flaps the orange hinged beak in real time while speaking, streams <code>robotd.sock</code> walking intents, sings duck-synth melodies, wanders autonomously, reads lifetime vetbook stats, triggers all 13 emotions, and remembers facts on disk.
     </td>
   </tr>
 </table>
@@ -56,8 +56,14 @@ Works naturally in **English** and **German** (auto-detected by Gemini Live):
 
 | Say this… | Tool called | What happens on the Microduck |
 | :--- | :--- | :--- |
+| *"What do you see?"* / *"What am I holding?"* | `see()` | Grabs a live eye-camera UYVY frame via `robotctl frame`, converts to upright PNG, and streams it straight into Gemini Live |
 | *"Walk forward 2 steps"* / *"Turn left"* / *"Geh vorwärts"* | `walk("forward", 1.5)` | Streams safe `robot.move` velocity intents to `/run/robotd.sock` and auto-stops with `robot.stop` |
 | *"Hinsetzen!"* / *"Sit down"* / *"Stand up"* | `sit_or_stand()` | Runs `robotctl robot do sit_toggle` |
+| *"Sing a song!"* / *"Sing Happy Birthday!"* | `sing("happy_birthday")` | Plays a quacky duck-formant melody while lip-syncing the hinged beak in real time (or joins multi-duck `chorale`) |
+| *"Wander around on your own"* / *"Stop wandering"* | `set_autonomous(True)` | Toggles `robotctl autonomous on/off` (`autod` exploration + ToF obstacle avoidance) |
+| *"Follow me!"* / *"Folg mir!"* | `follow("person")` | Enables native person/duck tracking (`robot.follow`) or vision-guided `see()` + `walk()` fallback |
+| *"How far have you walked in your life?"* | `get_vetbook()` | Reads lifetime distance walked, hours awake, falls, and personal records via `robotctl vetbook --json` |
+| *Automatic whenever the duck speaks* | `robot.mouth` (20 Hz) | Syncs the orange hinged beak to Gemini's live 24 kHz audio loudness and closes cleanly when done |
 | *"Mach dein Licht blau!"* / *"Turn off your light"* | `set_flashlight("on", "blue")` | Controls the face RGB LED (`white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`) |
 | *"Schau nach links / oben!"* / *"Look right"* | `look("left")` | Points the head via `robotctl robot look X Y Z` |
 | *"Mach eine Rolle!"* / *"Kick left!"* / *"Pick it up!"* | `do_action("roulade")` | Triggers `roulade`, `kick_left`, `kick_right`, `ground_pick` |
