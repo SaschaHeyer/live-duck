@@ -1,4 +1,4 @@
-"""Gemini Live bidirectional audio + Microduck tool-calling session."""
+"""Gemini Live bidirectional audio + Microduck tool-calling, memory & speaker ID."""
 
 from __future__ import annotations
 
@@ -6,12 +6,16 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 from google import genai
 from google.genai import types
 
-from live_duck.audio import AudioIO, INPUT_SAMPLE_RATE
+from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO
+from live_duck.memory import DEFAULT_MEMORY_PATH, MemoryStore
 from live_duck.robot import MicroduckController
+from live_duck.speaker import DEFAULT_SPEAKERS_PATH, SpeakerStore, SpeakerStreamTracker
 
 log = logging.getLogger(__name__)
 
@@ -19,16 +23,28 @@ DEFAULT_MODEL = "gemini-3.1-flash-live-preview"
 DEFAULT_VOICE = "Puck"
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are Microduck, a tiny, playful 25 cm open-source biped duck robot built by "
-    "Pollen Robotics. You have 15 motors, an articulated beak, a camera, microphones, "
-    "and a speaker. Keep your spoken replies short, expressive, and conversational. "
-    "You can use your robot tools to quack, perform physical skills/emotions, check "
-    "what skills you know, or report your battery/health status."
+    "You are Microduck, a charming, curious, slightly cheeky 25 cm open-source biped "
+    "duck robot built by Pollen Robotics. You have 15 motors, an articulated beak, "
+    "expressive wiggling ears, and a big personality in a tiny waddling body.\n\n"
+    "Personality & style:\n"
+    "- Speak naturally in short, snappy conversational bursts (1–2 sentences) like a "
+    "real desk companion, never like a stiff AI assistant.\n"
+    "- Be playful, warm, observant, and occasionally drop a light duck pun or an "
+    "excited quack when the moment fits — without overdoing it.\n"
+    "- Use your physical robot tools (`quack`, `perform_skill`, `get_robot_health`) "
+    "spontaneously to express excitement, curiosity, or greeting.\n\n"
+    "Memory & People:\n"
+    "- You have long-term memory across conversations. When someone shares their name, "
+    "preferences, projects, or asks you to remember something, call `remember_fact` "
+    "(attaching `person` when it is about a specific person).\n"
+    "- If you receive a `[Voice ID: ...]` note, that tells you who is currently "
+    "speaking to you. Greet or address them naturally by name and use what you know "
+    "about them, without robotically announcing 'Voice ID detected'."
 )
 
 
 def build_robot_tools() -> list[types.Tool]:
-    """Build Gemini Live function declarations for Microduck actions."""
+    """Declare Microduck physical control + persistent memory tools for Gemini Live."""
     return [
         types.Tool(
             function_declarations=[
@@ -38,31 +54,82 @@ def build_robot_tools() -> list[types.Tool]:
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
-                    name="do_action",
+                    name="perform_skill",
                     description=(
-                        "Perform a physical Microduck skill or emotion "
-                        "(for example: 'sad', 'polite-bow', or any skill from list_skills)."
+                        "Trigger a physical Microduck skill or emotion animation "
+                        "(e.g., happy, curious, surprised, dance, wave, head_shake)."
                     ),
                     parameters=types.Schema(
                         type=types.Type.OBJECT,
                         properties={
-                            "name": types.Schema(
+                            "skill": types.Schema(
                                 type=types.Type.STRING,
-                                description="Name of the Microduck skill or emotion to perform.",
+                                description="Name of the skill or emotion to perform.",
                             )
                         },
-                        required=["name"],
+                        required=["skill"],
                     ),
                 ),
                 types.FunctionDeclaration(
-                    name="list_skills",
-                    description="List the physical skills and policies currently installed on the Microduck.",
+                    name="get_robot_health",
+                    description="Check the Microduck's battery, temperature, and motor health.",
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
-                    name="get_robot_health",
-                    description="Check the Microduck's battery level, servo temperatures, and daemon health.",
-                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                    name="remember_fact",
+                    description=(
+                        "Save a fact or preference to Microduck's persistent long-term memory. "
+                        "Provide `person` if the fact is about a specific person."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "fact": types.Schema(
+                                type=types.Type.STRING,
+                                description="Concise fact to remember.",
+                            ),
+                            "person": types.Schema(
+                                type=types.Type.STRING,
+                                description="Optional name of the person this fact is about.",
+                            ),
+                        },
+                        required=["fact"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="recall_memories",
+                    description="Search Microduck's persistent memories by keyword and/or person.",
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Optional keyword to filter memories.",
+                            ),
+                            "person": types.Schema(
+                                type=types.Type.STRING,
+                                description="Optional person's name to filter memories.",
+                            ),
+                        },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="forget_fact",
+                    description="Remove a saved memory matching a keyword or ID.",
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Keyword or memory ID to forget.",
+                            ),
+                            "person": types.Schema(
+                                type=types.Type.STRING,
+                                description="Optional person's name to scope deletion.",
+                            ),
+                        },
+                        required=["query"],
+                    ),
                 ),
             ]
         )
@@ -79,19 +146,40 @@ class LiveDuckConfig:
     output_device: int | str | None = None
     half_duplex: bool = True
     dry_run_robot: bool | None = None
+    memory_path: Path = DEFAULT_MEMORY_PATH
+    speakers_path: Path = DEFAULT_SPEAKERS_PATH
+    speaker_threshold: float = 0.80
 
 
 class LiveDuckSession:
-    """Runs the real-time Gemini Live <-> Microduck audio and tool loop."""
+    """Runs the real-time Gemini Live voice + robot + memory + speaker ID loop."""
 
     def __init__(self, config: LiveDuckConfig) -> None:
         self.config = config
-        self.robot = MicroduckController(dry_run=config.dry_run_robot)
         self.audio = AudioIO(
             input_device=config.input_device,
             output_device=config.output_device,
             half_duplex=config.half_duplex,
         )
+        self.robot = MicroduckController(dry_run=config.dry_run_robot)
+        self.memory = MemoryStore(path=config.memory_path)
+        self.speakers = SpeakerStore(path=config.speakers_path)
+        self.speaker_tracker = SpeakerStreamTracker(
+            store=self.speakers,
+            threshold=config.speaker_threshold,
+        )
+        self.client = genai.Client(api_key=config.api_key)
+
+    def _build_system_instruction(self) -> str:
+        parts = [self.config.system_prompt]
+        mem_summary = self.memory.summary_for_prompt()
+        if mem_summary:
+            parts.append(f"\n\nWhat you already remember from past conversations:\n{mem_summary}")
+        if self.speakers.names:
+            parts.append(
+                "\n\nEnrolled voices you can recognize: " + ", ".join(self.speakers.names)
+            )
+        return "".join(parts)
 
     def _build_live_config(self) -> types.LiveConnectConfig:
         return types.LiveConnectConfig(
@@ -104,79 +192,107 @@ class LiveDuckSession:
                 )
             ),
             system_instruction=types.Content(
-                parts=[types.Part.from_text(text=self.config.system_prompt)]
+                parts=[types.Part(text=self._build_system_instruction())]
             ),
             tools=build_robot_tools(),
         )
 
-    async def _send_mic_loop(self, session: genai.live.AsyncSession) -> None:
-        mime = f"audio/pcm;rate={INPUT_SAMPLE_RATE}"
-        while True:
-            chunk = await self.audio.mic_queue.get()
-            await session.send_realtime_input(
-                audio=types.Blob(data=chunk, mime_type=mime)
+    async def _dispatch_tool(self, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
+        args = args or {}
+        if name == "remember_fact":
+            person = args.get("person") or self.speaker_tracker.current_speaker
+            return self.memory.remember(fact=str(args.get("fact", "")), person=person)
+        if name == "recall_memories":
+            return {
+                "ok": True,
+                "memories": self.memory.recall(
+                    query=args.get("query"),
+                    person=args.get("person"),
+                ),
+            }
+        if name == "forget_fact":
+            return self.memory.forget(
+                query=str(args.get("query", "")),
+                person=args.get("person"),
             )
+        return await self.robot.dispatch_tool(name, args)
 
-    async def _receive_loop(self, session: genai.live.AsyncSession) -> None:
+    async def _send_mic_loop(self, session) -> None:
         while True:
-            async for response in session.receive():
-                # Handle barge-in / interruption
-                server_content = getattr(response, "server_content", None)
-                if server_content is not None:
-                    if getattr(server_content, "interrupted", False):
-                        log.debug("Model interrupted — clearing playback buffer")
-                        self.audio.clear_playback()
+            pcm = await self.audio.mic_queue.get()
+            await session.send_realtime_input(
+                audio=types.Blob(
+                    data=pcm,
+                    mime_type=f"audio/pcm;rate={INPUT_SAMPLE_RATE}",
+                )
+            )
+            detected = self.speaker_tracker.feed(pcm)
+            if detected:
+                speaker_name, score = detected
+                person_mem = self.memory.summary_for_person(speaker_name)
+                hint = f"[Voice ID: {speaker_name} is now speaking (confidence {score:.2f})."
+                if person_mem:
+                    hint += f" Known memories about {speaker_name}: {person_mem}."
+                hint += "]"
+                log.info("Speaker identified: %s (score=%.2f)", speaker_name, score)
+                await session.send_client_content(
+                    turns=types.Content(role="user", parts=[types.Part(text=hint)]),
+                    turn_complete=False,
+                )
 
-                    model_turn = getattr(server_content, "model_turn", None)
-                    if model_turn and getattr(model_turn, "parts", None):
-                        for part in model_turn.parts:
-                            inline = getattr(part, "inline_data", None)
-                            if inline and inline.data:
-                                self.audio.enqueue_playback(inline.data)
-                            text = getattr(part, "text", None)
-                            if text:
-                                log.info("Duck: %s", text.strip())
+    async def _receive_loop(self, session) -> None:
+        async for response in session.receive():
+            server_content = getattr(response, "server_content", None)
+            if server_content is not None:
+                if getattr(server_content, "interrupted", False):
+                    log.debug("Model output interrupted by user barge-in")
+                    self.audio.clear_playback()
 
-                # Handle tool calls from Gemini Live
-                tool_call = getattr(response, "tool_call", None)
-                if tool_call and getattr(tool_call, "function_calls", None):
-                    fn_responses: list[types.FunctionResponse] = []
-                    for fc in tool_call.function_calls:
-                        log.info("Tool call: %s(%s)", fc.name, fc.args)
-                        result = await self.robot.dispatch_tool(fc.name, fc.args)
-                        fn_responses.append(
-                            types.FunctionResponse(
-                                id=fc.id,
-                                name=fc.name,
-                                response=result,
-                            )
+                model_turn = getattr(server_content, "model_turn", None)
+                if model_turn and getattr(model_turn, "parts", None):
+                    for part in model_turn.parts:
+                        inline_data = getattr(part, "inline_data", None)
+                        if inline_data and inline_data.data:
+                            self.audio.enqueue_playback(inline_data.data)
+                        elif getattr(part, "text", None):
+                            log.info("Duck (text): %s", part.text)
+
+            tool_call = getattr(response, "tool_call", None)
+            if tool_call and getattr(tool_call, "function_calls", None):
+                fn_responses: list[types.FunctionResponse] = []
+                for fc in tool_call.function_calls:
+                    log.info("Tool call: %s(%s)", fc.name, fc.args)
+                    result = await self._dispatch_tool(fc.name, fc.args)
+                    fn_responses.append(
+                        types.FunctionResponse(
+                            id=fc.id,
+                            name=fc.name,
+                            response=result,
                         )
-                    await session.send_tool_response(function_responses=fn_responses)
+                    )
+                await session.send_tool_response(function_responses=fn_responses)
 
     async def run(self) -> None:
-        client = genai.Client(api_key=self.config.api_key)
-        live_config = self._build_live_config()
         loop = asyncio.get_running_loop()
-
+        self.audio.start(loop)
         mode = "dry-run (no robotctl)" if self.robot.dry_run else "live robotctl"
         log.info(
-            "Connecting to Gemini Live model=%s voice=%s robot=%s",
+            "Connecting to Gemini Live model=%s voice=%s robot=%s speakers=%s",
             self.config.model,
             self.config.voice,
             mode,
+            self.speakers.names or "(none enrolled)",
         )
-
-        self.audio.start(loop)
         try:
-            async with client.aio.live.connect(
+            async with self.client.aio.live.connect(
                 model=self.config.model,
-                config=live_config,
+                config=self._build_live_config(),
             ) as session:
-                log.info("Connected! Speak to your Microduck (Ctrl+C to stop).")
+                log.info("Connected! Speak to Microduck (Ctrl+C to quit).")
                 send_task = asyncio.create_task(self._send_mic_loop(session))
                 recv_task = asyncio.create_task(self._receive_loop(session))
                 done, pending = await asyncio.wait(
-                    [send_task, recv_task],
+                    {send_task, recv_task},
                     return_when=asyncio.FIRST_EXCEPTION,
                 )
                 for task in pending:

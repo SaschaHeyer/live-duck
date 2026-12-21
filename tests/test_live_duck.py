@@ -40,3 +40,88 @@ def test_cli_parse_args():
     assert args.voice == "Aoede"
     assert args.half_duplex is False
     assert args.input_device == "2"
+
+
+def test_memory_store_persistence_and_people(tmp_path):
+    from live_duck.memory import MemoryStore
+
+    mem_file = tmp_path / "memory.json"
+    store = MemoryStore(path=mem_file)
+    r1 = store.remember("Likes espresso", person="Sascha")
+    assert r1["ok"] and not r1["duplicate"]
+    r2 = store.remember("likes espresso", person="sascha")
+    assert r2["duplicate"]
+    store.remember("Microduck lives on the desk")
+
+    # Reload from disk
+    reloaded = MemoryStore(path=mem_file)
+    assert "Sascha" in reloaded.summary_for_prompt()
+    assert "Likes espresso" in reloaded.summary_for_person("Sascha")
+    assert len(reloaded.recall(person="Sascha")) == 1
+    assert len(reloaded.recall(query="desk")) == 1
+
+    f = reloaded.forget("espresso", person="Sascha")
+    assert f["removed"] == 1
+    assert reloaded.summary_for_person("Sascha") == ""
+
+
+def _synth_voice(f0: float, duration_sec: float = 1.5, sr: int = 16000) -> bytes:
+    import numpy as np
+
+    t = np.linspace(0, duration_sec, int(sr * duration_sec), endpoint=False)
+    # Rich harmonic signal with distinct spectral tilt per speaker
+    sig = (
+        0.5 * np.sin(2 * np.pi * f0 * t)
+        + 0.3 * np.sin(2 * np.pi * 2 * f0 * t)
+        + 0.2 * np.sin(2 * np.pi * 3 * f0 * t)
+        + 0.15 * np.sin(2 * np.pi * 5 * f0 * t)
+    )
+    # Modulate amplitude slightly like speech syllables
+    env = 0.6 + 0.4 * np.sin(2 * np.pi * 3.5 * t)
+    pcm = np.clip(sig * env * 12000, -32768, 32767).astype(np.int16)
+    return pcm.tobytes()
+
+
+def test_speaker_store_enroll_and_identify(tmp_path):
+    from live_duck.speaker import SpeakerStore, SpeakerStreamTracker
+
+    store = SpeakerStore(path=tmp_path / "speakers.json")
+    voice_a = _synth_voice(120.0)  # Deeper voice
+    voice_b = _synth_voice(290.0)  # Higher voice
+
+    assert store.enroll("Sascha", voice_a)
+    assert store.enroll("Alex", voice_b)
+    assert store.names == ["Alex", "Sascha"]
+
+    name_a, score_a = store.identify(voice_a, threshold=0.80)
+    assert name_a == "Sascha"
+    assert score_a > 0.90
+
+    name_b, score_b = store.identify(voice_b, threshold=0.80)
+    assert name_b == "Alex"
+    assert score_b > 0.90
+
+    # Silence should return None
+    silence = b"\x00\x00" * 16000
+    assert store.identify(silence)[0] is None
+
+    # Stream tracker detects speaker change once
+    tracker = SpeakerStreamTracker(store=store, window_sec=1.0, cooldown_sec=0.0)
+    det = tracker.feed(voice_a)
+    assert det is not None and det[0] == "Sascha"
+    assert tracker.feed(voice_a) is None  # Same speaker -> no duplicate event
+    det2 = tracker.feed(voice_b)
+    assert det2 is not None and det2[0] == "Alex"
+
+
+def test_cli_subcommands_parse():
+    from live_duck.cli import parse_args
+
+    a1 = parse_args(["enroll", "Sascha", "--duration", "5"])
+    assert a1.command == "enroll" and a1.name == "Sascha" and a1.duration == 5.0
+
+    a2 = parse_args(["speakers", "--remove", "Sascha"])
+    assert a2.command == "speakers" and a2.remove == "Sascha"
+
+    a3 = parse_args(["memories", "--clear"])
+    assert a3.command == "memories" and a3.clear is True

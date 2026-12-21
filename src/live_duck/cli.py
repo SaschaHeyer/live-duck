@@ -7,8 +7,10 @@ import asyncio
 import logging
 import os
 import sys
+from pathlib import Path
 
 from live_duck.audio import list_audio_devices
+from live_duck.memory import DEFAULT_MEMORY_PATH, MemoryStore
 from live_duck.session import (
     DEFAULT_MODEL,
     DEFAULT_SYSTEM_PROMPT,
@@ -16,12 +18,17 @@ from live_duck.session import (
     LiveDuckConfig,
     LiveDuckSession,
 )
+from live_duck.speaker import (
+    DEFAULT_SPEAKERS_PATH,
+    SpeakerStore,
+    record_enrollment_audio,
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="live-duck",
-        description="Real-time Gemini Live voice & robot control for Pollen Robotics Microduck.",
+        description="Real-time Gemini Live voice, memory, speaker ID & robot control for Microduck.",
     )
     parser.add_argument(
         "--model",
@@ -61,6 +68,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Force dry-run mode for robotctl commands even on the Microduck.",
     )
     parser.add_argument(
+        "--memory-file",
+        type=Path,
+        default=Path(os.environ.get("DUCK_MEMORY_FILE", str(DEFAULT_MEMORY_PATH))),
+        help=f"Path to persistent memory JSON (default: {DEFAULT_MEMORY_PATH}).",
+    )
+    parser.add_argument(
+        "--speakers-file",
+        type=Path,
+        default=Path(os.environ.get("DUCK_SPEAKERS_FILE", str(DEFAULT_SPEAKERS_PATH))),
+        help=f"Path to enrolled speakers JSON (default: {DEFAULT_SPEAKERS_PATH}).",
+    )
+    parser.add_argument(
+        "--speaker-threshold",
+        type=float,
+        default=0.80,
+        help="Cosine similarity threshold for speaker recognition (default: 0.80).",
+    )
+    parser.add_argument(
         "--list-devices",
         action="store_true",
         help="List available audio devices and exit.",
@@ -70,6 +95,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Enable debug logging.",
     )
+
+    sub = parser.add_subparsers(dest="command")
+
+    p_enroll = sub.add_parser("enroll", help="Enroll a speaker's voiceprint from the microphone.")
+    p_enroll.add_argument("name", help="Person's name to enroll (e.g. Sascha).")
+    p_enroll.add_argument(
+        "--duration",
+        type=float,
+        default=6.0,
+        help="Recording duration in seconds (default: 6.0).",
+    )
+
+    p_speakers = sub.add_parser("speakers", help="List or remove enrolled speakers.")
+    p_speakers.add_argument("--remove", metavar="NAME", help="Remove an enrolled speaker.")
+
+    p_mem = sub.add_parser("memories", help="View or clear Microduck's saved memories.")
+    p_mem.add_argument("--clear", action="store_true", help="Clear all saved memories.")
+
     return parser.parse_args(argv)
 
 
@@ -93,6 +136,47 @@ def main(argv: list[str] | None = None) -> int:
         print(list_audio_devices())
         return 0
 
+    if args.command == "enroll":
+        store = SpeakerStore(path=args.speakers_file)
+        print(
+            f"Recording {args.duration:.0f}s for '{args.name}' — speak naturally now..."
+        )
+        pcm = record_enrollment_audio(
+            duration_sec=args.duration,
+            input_device=_coerce_device(args.input_device),
+        )
+        if store.enroll(args.name, pcm):
+            print(f"Enrolled '{args.name}'! Saved to {store.path}")
+            return 0
+        print(
+            "Error: not enough speech detected. Try speaking louder or closer to the mic.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.command == "speakers":
+        store = SpeakerStore(path=args.speakers_file)
+        if args.remove:
+            if store.remove(args.remove):
+                print(f"Removed speaker '{args.remove}'.")
+                return 0
+            print(f"Speaker '{args.remove}' not found.", file=sys.stderr)
+            return 1
+        if store.names:
+            print("Enrolled speakers:", ", ".join(store.names))
+        else:
+            print("No speakers enrolled yet. Run: live-duck enroll <name>")
+        return 0
+
+    if args.command == "memories":
+        mem = MemoryStore(path=args.memory_file)
+        if args.clear:
+            mem.clear()
+            print("Cleared all saved memories.")
+            return 0
+        print(mem.format_all())
+        return 0
+
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
         print(
@@ -110,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         output_device=_coerce_device(args.output_device),
         half_duplex=args.half_duplex,
         dry_run_robot=True if args.dry_run_robot else None,
+        memory_path=args.memory_file,
+        speakers_path=args.speakers_file,
+        speaker_threshold=args.speaker_threshold,
     )
 
     session = LiveDuckSession(config)
