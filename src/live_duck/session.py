@@ -401,49 +401,63 @@ class LiveDuckSession:
         self,
         name: str,
         args: dict[str, Any] | None,
-        session: Any = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], list[types.FunctionResponsePart] | None]:
         args = args or {}
         if name == "see":
             meta, png_bytes = await self.robot.capture_camera_png()
-            if png_bytes and session is not None:
-                await session.send_realtime_input(
-                    video=types.Blob(data=png_bytes, mime_type="image/png")
-                )
-            return meta
+            parts = None
+            if png_bytes:
+                parts = [
+                    types.FunctionResponsePart(
+                        inline_data=types.FunctionResponseBlob(
+                            mime_type="image/png",
+                            data=png_bytes,
+                        )
+                    )
+                ]
+            return meta, parts
         if name == "sing":
             mode = str(args.get("mode", "solo")).strip().lower()
             if mode == "chorale":
-                return await self.robot.set_chorale(active=True)
+                return await self.robot.set_chorale(active=True), None
             song_req = str(args.get("song", "ode_to_joy"))
             chosen, pcm = await asyncio.to_thread(synthesize_duck_song, song_req)
             self.audio.enqueue_playback(pcm)
             dur_s = len(pcm) / 48000.0
             log.info("Singing solo duck song: %s (%.1fs)", chosen, dur_s)
-            return {
-                "ok": True,
-                "song": chosen,
-                "duration_sec": round(dur_s, 1),
-                "available_songs": sorted(DUCK_SONGS),
-                "message": f"Now singing '{chosen}' out loud with beak lip-sync! Keep any spoken comment very brief after the song.",
-            }
+            return (
+                {
+                    "ok": True,
+                    "song": chosen,
+                    "duration_sec": round(dur_s, 1),
+                    "available_songs": sorted(DUCK_SONGS),
+                    "message": f"Now singing '{chosen}' out loud with beak lip-sync! Keep any spoken comment very brief after the song.",
+                },
+                None,
+            )
         if name == "remember_fact":
             person = args.get("person") or self.speaker_tracker.current_speaker
-            return self.memory.remember(fact=str(args.get("fact", "")), person=person)
+            return self.memory.remember(fact=str(args.get("fact", "")), person=person), None
         if name == "recall_memories":
-            return {
-                "ok": True,
-                "memories": self.memory.recall(
-                    query=args.get("query"),
+            return (
+                {
+                    "ok": True,
+                    "memories": self.memory.recall(
+                        query=args.get("query"),
+                        person=args.get("person"),
+                    ),
+                },
+                None,
+            )
+        if name == "forget_fact":
+            return (
+                self.memory.forget(
+                    query=str(args.get("query", "")),
                     person=args.get("person"),
                 ),
-            }
-        if name == "forget_fact":
-            return self.memory.forget(
-                query=str(args.get("query", "")),
-                person=args.get("person"),
+                None,
             )
-        return await self.robot.dispatch_tool(name, args)
+        return await self.robot.dispatch_tool(name, args), None
 
     async def _lip_sync_loop(self) -> None:
         """Continuously mirror outgoing speaker audio RMS onto Microduck's hinged beak."""
@@ -525,12 +539,13 @@ class LiveDuckSession:
                     fn_responses: list[types.FunctionResponse] = []
                     for fc in tool_call.function_calls:
                         log.info("Tool call: %s(%s)", fc.name, fc.args)
-                        result = await self._dispatch_tool(fc.name, fc.args, session=session)
+                        result, resp_parts = await self._dispatch_tool(fc.name, fc.args)
                         fn_responses.append(
                             types.FunctionResponse(
                                 id=fc.id,
                                 name=fc.name,
                                 response=result,
+                                parts=resp_parts,
                             )
                         )
                     await session.send_tool_response(function_responses=fn_responses)
