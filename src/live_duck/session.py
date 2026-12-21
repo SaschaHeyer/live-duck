@@ -408,7 +408,7 @@ class LiveDuckSession:
             meta, png_bytes = await self.robot.capture_camera_png()
             if png_bytes and session is not None:
                 await session.send_realtime_input(
-                    media=types.Blob(data=png_bytes, mime_type="image/png")
+                    video=types.Blob(data=png_bytes, mime_type="image/png")
                 )
             return meta
         if name == "sing":
