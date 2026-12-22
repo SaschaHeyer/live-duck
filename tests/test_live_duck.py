@@ -182,6 +182,32 @@ def test_speaker_store_enroll_and_identify(tmp_path):
     det2 = tracker.feed(voice_b)
     assert det2 is not None and det2[0] == "Alex"
 
+    # Short utterance after a pause switches cleanly without previous-speaker bleed
+    chunk_tracker = SpeakerStreamTracker(
+        store=store, window_sec=1.0, cooldown_sec=0.0, silence_flush_sec=0.25, min_utterance_sec=0.55
+    )
+    chunk_size = 16000 * 2 // 25  # 40ms chunks
+    short_b = _synth_voice(290.0, duration_sec=0.70)
+    short_a = _synth_voice(120.0, duration_sec=0.70)
+    pause_40ms = b"\x00\x00" * (16000 // 25)
+
+    # First speaker (Alex) speaks 0.7s then pauses 0.32s -> detected on pause
+    matched = None
+    for i in range(0, len(short_b), chunk_size):
+        matched = chunk_tracker.feed(short_b[i : i + chunk_size]) or matched
+    for _ in range(8):
+        matched = chunk_tracker.feed(pause_40ms) or matched
+    assert matched is not None and matched[0] == "Alex"
+
+    # Second speaker (Sascha) asks a short 0.7s question then pauses -> switches cleanly to Sascha
+    matched2 = None
+    for i in range(0, len(short_a), chunk_size):
+        matched2 = chunk_tracker.feed(short_a[i : i + chunk_size]) or matched2
+    for _ in range(8):
+        matched2 = chunk_tracker.feed(pause_40ms) or matched2
+    assert matched2 is not None and matched2[0] == "Sascha"
+    assert chunk_tracker.last_result is not None and chunk_tracker.last_result["matched"] == "Sascha"
+
 
 def test_cli_subcommands_parse():
     from live_duck.cli import parse_args

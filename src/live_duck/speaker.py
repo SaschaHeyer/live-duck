@@ -282,44 +282,106 @@ class SpeakerStore:
 
 
 class SpeakerStreamTracker:
-    """Tracks who is currently speaking from live 16 kHz PCM mic chunks."""
+    """Tracks who is currently speaking from live 16 kHz PCM mic chunks.
+
+    Segments turns on short pauses (`silence_flush_sec`) or playback gaps so a
+    previous speaker's trailing audio never bleeds into the next person's short
+    utterance, and logs per-speaker scores for diagnostics.
+    """
 
     def __init__(
         self,
         store: SpeakerStore,
-        window_sec: float = 1.6,
+        window_sec: float = 1.0,
         threshold: float = 0.72,
-        cooldown_sec: float = 2.0,
+        cooldown_sec: float = 0.8,
+        silence_flush_sec: float = 0.35,
+        min_utterance_sec: float = 0.55,
+        vad_threshold: float = 0.012,
     ) -> None:
         self.store = store
         self.window_bytes = int(INPUT_SAMPLE_RATE * 2 * window_sec)
+        self.min_utterance_bytes = int(INPUT_SAMPLE_RATE * 2 * min_utterance_sec)
         self.threshold = threshold
         self.cooldown_sec = cooldown_sec
+        self.silence_flush_sec = silence_flush_sec
+        self.vad_threshold = vad_threshold
         self._buf = bytearray()
+        self._silence_sec = 0.0
+        self._last_chunk_mono = 0.0
         self._last_check = 0.0
         self.current_speaker: str | None = None
+        self.last_result: dict[str, Any] | None = None
 
-    def feed(self, pcm_16k: bytes) -> tuple[str, float] | None:
-        """Feed a live mic chunk. Returns (speaker_name, score) only when speaker changes."""
-        if not self.store.names:
-            return None
+    def reset_buffer(self) -> None:
+        """Drop buffered audio (e.g. after duck finishes speaking)."""
+        self._buf.clear()
+        self._silence_sec = 0.0
 
-        self._buf.extend(pcm_16k)
-        if len(self._buf) > self.window_bytes * 2:
-            del self._buf[: len(self._buf) - self.window_bytes]
-
-        now = time.monotonic()
-        if len(self._buf) < self.window_bytes or (now - self._last_check) < self.cooldown_sec:
-            return None
-
-        self._last_check = now
+    def _evaluate_buffer(self, now: float) -> tuple[str, float] | None:
         clip = bytes(self._buf[-self.window_bytes :])
         self._buf.clear()
+        self._silence_sec = 0.0
+        self._last_check = now
 
-        name, score = self.store.identify(clip, threshold=self.threshold)
-        if name and name != self.current_speaker:
-            self.current_speaker = name
-            return name, score
+        res = self.store.score_all(clip, threshold=self.threshold)
+        self.last_result = res
+        if res.get("speech_detected"):
+            summary = ", ".join(
+                f"{item['name']}={item['score']:.2f}" for item in res.get("scores", [])
+            )
+            matched = res.get("matched")
+            log.info(
+                "Voice ID: %s -> %s (current=%s)",
+                summary,
+                matched or "no-match",
+                self.current_speaker or "none",
+            )
+            if matched and matched != self.current_speaker:
+                self.current_speaker = matched
+                return matched, float(res["score"])
+        return None
+
+    def feed(self, pcm_16k: bytes) -> tuple[str, float] | None:
+        """Feed a live mic chunk. Returns (speaker_name, score) whenever speaker changes."""
+        if not self.store.names or not pcm_16k:
+            return None
+
+        now = time.monotonic()
+        # A gap > 0.5s between chunks (e.g. half-duplex mute while duck spoke) starts a fresh turn
+        if self._last_chunk_mono > 0.0 and (now - self._last_chunk_mono) > 0.5:
+            self._buf.clear()
+            self._silence_sec = 0.0
+        self._last_chunk_mono = now
+
+        samples = np.frombuffer(pcm_16k, dtype=np.int16).astype(np.float32) / 32768.0
+        chunk_dur = samples.size / INPUT_SAMPLE_RATE
+        rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+
+        # Large one-shot clips (e.g. unit tests or batch calls >= window_sec) evaluate directly
+        if len(pcm_16k) >= self.window_bytes:
+            self._buf.extend(pcm_16k)
+            if (now - self._last_check) >= self.cooldown_sec:
+                return self._evaluate_buffer(now)
+            return None
+
+        if rms >= self.vad_threshold:
+            self._silence_sec = 0.0
+            self._buf.extend(pcm_16k)
+            if len(self._buf) > self.window_bytes * 2:
+                del self._buf[: len(self._buf) - self.window_bytes]
+            if len(self._buf) >= self.window_bytes and (now - self._last_check) >= self.cooldown_sec:
+                return self._evaluate_buffer(now)
+            return None
+
+        # Silence chunk: accumulate pause duration and flush/score completed short utterance
+        if self._buf:
+            self._silence_sec += chunk_dur
+            if self._silence_sec >= self.silence_flush_sec:
+                if len(self._buf) >= self.min_utterance_bytes and (now - self._last_check) >= self.cooldown_sec:
+                    return self._evaluate_buffer(now)
+                self._buf.clear()
+                self._silence_sec = 0.0
         return None
 
 

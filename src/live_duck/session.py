@@ -605,6 +605,7 @@ class LiveDuckSession:
                     await session.send_tool_response(function_responses=fn_responses)
             if turn_audio_bytes:
                 log.info("Duck finished turn (%.2fs audio)", turn_audio_bytes / 48000.0)
+                self.speaker_tracker.reset_buffer()
             if not got_any:
                 log.info("Gemini Live session closed by server.")
                 break
