@@ -96,6 +96,10 @@ def test_build_robot_tools():
         "set_autonomous",
         "follow",
         "get_vetbook",
+        "play_hide_and_seek",
+        "found_hider",
+        "keep_searching",
+        "stop_hide_and_seek",
         "list_skills",
         "get_robot_health",
         "remember_fact",
@@ -455,3 +459,54 @@ def test_continuous_video_config_and_loop(tmp_path):
     assert len(sent) == 2
     assert sent[0]["video"].mime_type == "image/png"
     assert sent[0]["video"].data == fake_png
+
+
+def test_hide_and_seek_sensors_and_flow():
+    from live_duck.hide_seek import (
+        HideAndSeekGame,
+        PersonSighting,
+        compute_front_distance_mm,
+        extract_best_person,
+    )
+
+    # 8x8 ToF frame with a wall at 320 mm in the center and 2000 mm elsewhere
+    dists = [2000] * 64
+    for r in range(2, 6):
+        for c in range(2, 6):
+            dists[r * 8 + c] = 320
+    frame = {"rows": 8, "cols": 8, "distance_mm": dists, "status": [5] * 64}
+    assert compute_front_distance_mm(frame) == 320
+
+    # NPU ObjectsSeen extracts strongest person and ignores ducks
+    obs = {
+        "objects": [
+            {"label": "duck", "score": 0.92, "ray": [0.0, 0.0]},
+            {"label": "person", "score": 0.78, "ray": [-0.25, 0.05], "clipped": False},
+            {"label": "person", "score": 0.30, "ray": [0.5, 0.0], "clipped": False},
+        ]
+    }
+    p = extract_best_person(obs)
+    assert p is not None and p.score == 0.78 and p.ray_x == -0.25
+
+    # Full dry-run game start -> keep_searching -> found_hider -> stop
+    hints: list[str] = []
+
+    async def fake_notify(text: str):
+        hints.append(text)
+
+    async def _run():
+        ctrl = MicroduckController(dry_run=True)
+        game = HideAndSeekGame(robot=ctrl, notify_gemini=fake_notify)
+        res = await game.start(hider_name="Jacob", countdown_seconds=5)
+        assert res["ok"] is True and res["state"] == "counting" and game.hider_name == "Jacob"
+
+        # Simulate spotting a bystander -> keep_searching resumes seeking
+        ks = await game.keep_searching()
+        assert ks["ok"] is True and ks["state"] == "seeking"
+
+        # Simulate finding Jacob -> celebrates and stops cleanly
+        found = await game.found_hider()
+        assert found["ok"] is True and found["state"] == "found"
+        assert not game.is_active
+
+    asyncio.run(_run())

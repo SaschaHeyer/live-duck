@@ -15,6 +15,7 @@ from google import genai
 from google.genai import types
 
 from live_duck.audio import INPUT_SAMPLE_RATE, AudioIO, play_chime, play_duck_sound
+from live_duck.hide_seek import HideAndSeekGame
 from live_duck.media import DUCK_SONGS, synthesize_duck_song
 from live_duck.memory import DEFAULT_MEMORY_PATH, MemoryStore
 from live_duck.robot import MicroduckController
@@ -51,6 +52,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "'lauf allein rum'/'wander around on your own'/'erkunde den Raum' -> `set_autonomous`, "
     "'folg mir'/'follow me'/'follow that duck' -> `follow` (if native follow needs an update, use `see` + `walk`!), "
     "'wie weit bist du gelaufen?'/'how far have you walked?'/'lifetime stats' -> `get_vetbook`, "
+    "'verstecken spielen'/'lass uns verstecken spielen'/'play hide and seek' -> `play_hide_and_seek` "
+    "(count out loud while looking down with yellow LED; when searching and a person is spotted, check your live camera: "
+    "call `found_hider` if it is the hider like Jacob, or `keep_searching` if it is just Papa/a bystander; "
+    "'stopp verstecken'/'genug gespielt' -> `stop_hide_and_seek`), "
     "'mach eine Rolle'/'kick'/'aufheben' -> `do_action`, "
     "'schau nach links/rechts/oben/unten' -> `look`, "
     "'Licht an/aus'/'mach dein Licht blau' -> `set_flashlight`, "
@@ -269,6 +274,48 @@ def build_robot_tools() -> list[types.Tool]:
                     parameters=types.Schema(type=types.Type.OBJECT, properties={}),
                 ),
                 types.FunctionDeclaration(
+                    name="play_hide_and_seek",
+                    description=(
+                        "Start a game of Hide-and-Seek ('Verstecken spielen'). Microduck looks down with a yellow LED "
+                        "while you count out loud, then walks around the room using ToF obstacle avoidance + NPU person "
+                        "detection + your live camera to find the hider!"
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "hider_name": types.Schema(
+                                type=types.Type.STRING,
+                                description="Name of the person hiding (default: 'Jacob').",
+                            ),
+                            "countdown_seconds": types.Schema(
+                                type=types.Type.INTEGER,
+                                description="How many seconds to count before starting to search (5 to 30, default 12).",
+                            ),
+                        },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="found_hider",
+                    description=(
+                        "Call this during Hide-and-Seek the moment you confirm you spotted the real hider on your camera "
+                        "(celebrates with green LED, excited dance, and quack, and ends the round!)."
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="keep_searching",
+                    description=(
+                        "Call this during Hide-and-Seek when the person spotted in front of you is NOT the hider "
+                        "(for example Papa watching) so Microduck turns away and keeps hunting!"
+                    ),
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="stop_hide_and_seek",
+                    description="Stop an active Hide-and-Seek game ('stopp verstecken', 'stop hide and seek', 'genug gespielt').",
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
                     name="list_skills",
                     description="List the available physical skills installed on the Microduck robot.",
                 ),
@@ -376,6 +423,21 @@ class LiveDuckSession:
             api_key=config.api_key,
             http_options={"api_version": "v1beta"},
         )
+        self._active_live_session: Any = None
+        self.hide_seek = HideAndSeekGame(
+            robot=self.robot,
+            notify_gemini=self._send_game_hint,
+        )
+
+    async def _send_game_hint(self, text: str) -> None:
+        """Deliver a live Hide-and-Seek status prompt to the active Gemini Live session."""
+        sess = self._active_live_session
+        if sess is None:
+            return
+        try:
+            await sess.send_realtime_input(text=text)
+        except Exception as exc:
+            log.debug("Failed to send game hint to Gemini Live: %s", exc)
 
     def _build_system_instruction(self) -> str:
         parts = [self.config.system_prompt]
@@ -451,6 +513,16 @@ class LiveDuckSession:
                 },
                 None,
             )
+        if name == "play_hide_and_seek":
+            hider = str(args.get("hider_name") or self.speaker_tracker.current_speaker or "Jacob")
+            countdown = int(args.get("countdown_seconds") or 12)
+            return await self.hide_seek.start(hider_name=hider, countdown_seconds=countdown), None
+        if name == "found_hider":
+            return await self.hide_seek.found_hider(), None
+        if name == "keep_searching":
+            return await self.hide_seek.keep_searching(), None
+        if name == "stop_hide_and_seek":
+            return await self.hide_seek.stop(), None
         if name == "remember_fact":
             person = args.get("person") or self.speaker_tracker.current_speaker
             return self.memory.remember(fact=str(args.get("fact", "")), person=person), None
@@ -626,6 +698,7 @@ class LiveDuckSession:
                 model=self.config.model,
                 config=self._build_live_config(),
             ) as session:
+                self._active_live_session = session
                 log.info("Connected! Speak to Microduck (Ctrl+C to quit).")
                 # Visual + physical "I'm listening!" cue: magenta LED + curious head-perk + duck greet
                 await self.robot.set_flashlight("on", "magenta")
@@ -672,6 +745,11 @@ class LiveDuckSession:
                         if exc is not None:
                             raise exc
         finally:
+            self._active_live_session = None
+            try:
+                await asyncio.wait_for(self.hide_seek.stop(restore_led=False), timeout=2.0)
+            except Exception:
+                pass
             self.audio.stop()
             if eye_contact_started:
                 try:
