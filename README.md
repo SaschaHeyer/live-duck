@@ -42,8 +42,8 @@ The [Pollen Robotics Microduck](https://github.com/pollen-robotics/microduck) al
       Pure-NumPy MFCC + delta-MFCC voiceprints (no PyTorch!) recognize enrolled speakers locally in milliseconds and inject person-specific memories into Gemini Live. Includes a local <b>Voice ID Studio</b> web UI (<code>live-duck ui</code>).
     </td>
     <td width="50%" valign="top">
-      <h3>🦆 19 Native Robot, Vision &amp; Memory Tools + Beak Lip-Sync</h3>
-      Gemini Live sees through the duck's eye camera, flaps the orange hinged beak in real time while speaking, streams <code>robotd.sock</code> walking intents, sings duck-synth melodies, wanders autonomously, reads lifetime vetbook stats, triggers all 13 emotions, and remembers facts on disk.
+      <h3>🦆 23 Native Robot, Vision, Game &amp; Memory Tools + Beak Lip-Sync</h3>
+      Gemini Live sees through the duck's eye camera, plays Hide-and-Seek (<em>Verstecken spielen</em>) with ToF obstacle avoidance + NPU person detection, flaps the orange hinged beak in real time while speaking, streams <code>robotd.sock</code> walking intents, sings duck-synth melodies, wanders autonomously, reads lifetime vetbook stats, triggers all 13 emotions, and remembers facts on disk.
     </td>
   </tr>
 </table>
@@ -57,6 +57,7 @@ Works naturally in **English** and **German** (auto-detected by Gemini Live):
 | Say this… | Tool called | What happens on the Microduck |
 | :--- | :--- | :--- |
 | *"What do you see?"* / *"What am I holding?"* | Continuous **1 fps** eye-camera feed (+ `see()`) | Streams upright `426×240` PNG frames continuously at 1 fps with sliding-window context compression (`--video-fps 0` for audio-only) |
+| *"Lass uns Verstecken spielen!"* / *"Play hide and seek!"* | `play_hide_and_seek` / `found_hider` / `keep_searching` | Yellow LED + looks down to count, then switches to cyan searchlight, explores the room with `tofd` obstacle avoidance + NPU person detector + Gemini vision to tell the hider apart from bystanders, and celebrates with green LED + `excited` + `quack()`! |
 | *"Walk forward 2 steps"* / *"Turn left"* / *"Geh vorwärts"* | `walk("forward", 1.5)` | Streams safe `robot.move` velocity intents to `/run/robotd.sock` and auto-stops with `robot.stop` |
 | *"Hinsetzen!"* / *"Sit down"* / *"Stand up"* | `sit_or_stand()` | Runs `robotctl robot do sit_toggle` |
 | *"Sing a song!"* / *"Sing Happy Birthday!"* | `sing("happy_birthday")` | Plays a quacky duck-formant melody while lip-syncing the hinged beak in real time (or joins multi-duck `chorale`) |
